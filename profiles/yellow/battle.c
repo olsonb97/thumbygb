@@ -1,0 +1,158 @@
+#include "layout.h"
+#include <stdio.h>
+
+// Several battle routines leave the previous message in the window
+// until the animation and its final delay finish. Use the call sites in
+// the English ROM so the scene stays visible through those delays.
+bool yellow_battle_motion(void) {
+    if (g.bank == 0x1e || (g.bank == 0x0f && g.pc >= 0x45d8 && g.pc <= 0x45e7))
+        return true;
+    for (int i = g.sp; i >= 0xdf00 && i < 0xdfff; i += 2) {
+        switch (W(i) | (W(i + 1) << 8)) {
+            // Send out either fighter and slide the trainer out of view.
+            case 0x4ac3:
+            case 0x4ac9:
+            case 0x4d62:
+            case 0x4d73:
+            case 0x4d89:
+            case 0x4d91:
+            case 0x47c2:
+            // Attack and capture.
+            case 0x4d97:
+            case 0x7917:
+            case 0x7911:
+            case 0x78fc:
+            case 0x794e:
+                return true;
+            // Recall, fainting and return of the defeated trainer.
+            case 0x4155:
+            case 0x496d:
+            case 0x4dcf:
+            case 0x4de8:
+            case 0x4931:
+            case 0x45d8:
+            case 0x45e7:
+            case 0x46f0:
+            case 0x48bb:
+                if (g.bank == 0x0f)
+                    return true;
+                break;
+            // A critical hit can replace the attack message during this
+            // pause. Keep new text, only suppress the old action description.
+            case 0x591b:
+            case 0x591e:
+            case 0x69b4:
+            case 0x69b7:
+                if (yellow_word(1, 16, "used ") || yellow_word(1, 16, "thrashing") ||
+                    yellow_word(1, 16, "attack continues"))
+                    return true;
+                break;
+            case 0x4288:
+                if (yellow_waiting_at(0x46eb) || yellow_waiting_at(0x48b6))
+                    return true;
+                break;
+        }
+    }
+    return false;
+}
+
+void yellow_battle_action(void) {
+    bool foe = T(1, 3) == 0x74 && T(10, 3) == 0x78;
+    bool player = T(9, 11) == 0x6f && T(18, 11) == 0x77;
+    // Attack effects reuse the working tilemap before the visible window
+    // changes. Check the actual window too, with its 32-tile row stride.
+    if ((g.io[0x40] & 0x60) == 0x60 && !g.io[0x4a] && g.io[0x4b] == 7) {
+        const uint8_t *map = g.vram + 0x1c00;
+        foe |= map[3 * 32 + 1] == 0x74 && map[3 * 32 + 10] == 0x78;
+        player |= map[11 * 32 + 9] == 0x6f && map[11 * 32 + 18] == 0x77;
+    }
+    // Remove the unreadable duplicate HUD from the two corners. Effect
+    // sprites in front of the HUD are still part of the action.
+    for (int i = 0; i < 72; i++) {
+        // The fighters occupy x=8..63 and x=96..151. Take both at 2:1,
+        // following the original diagonal through the empty central lane.
+        int x = 8 + i * 2, offset = i < 28 ? 16 : i < 44 ? 44 - i : 0;
+        for (int j = 0; j < 40; j++) {
+            int y = offset + j * 2;
+            const uint8_t *a = g.frame[y], *b = g.frame[y + 1];
+            // Some moves reverse the Game Boy palette mid-attack.
+            bool invert = (a[0] & 3) >= 2;
+            if (((foe && x < 88 && y < 32) || (player && x >= 72 && y >= 55)) &&
+                (a[x] & a[x + 1] & b[x] & b[x + 1] & 32)) {
+                px(i, j, !invert);
+                continue;
+            }
+            int mask = invert ? 3 : 0;
+            int p = (a[x] & 3) ^ mask, q = (a[x + 1] & 3) ^ mask;
+            int r = (b[x] & 3) ^ mask, s = (b[x + 1] & 3) ^ mask;
+            int white = yellow_artwork(p, q, r, s, i, j);
+            if ((p == 2 || q == 2 || r == 2 || s == 2) && (!p || !q || !r || !s))
+                white = 0;
+            px(i, j, white ^ invert);
+        }
+    }
+}
+
+void yellow_fight(int x, int y) {
+    int hp[] = {yellow_be(0xcfe5), yellow_be(0xd014)}, max[] = {yellow_be(0xcff3), yellow_be(0xd022)};
+    int width = (max[0] > 99 || max[1] > 99) ? 24 : 32;
+    const char *status[] = {yellow_condition(W(0xcfe8), hp[0]), yellow_condition(W(0xd017), hp[1])};
+    if (*status[0] || (*status[1] && max[1]))
+        width -= 10;
+    char val[18];
+    for (int i = 0; i < 2; i++) {
+        if (i && W(0xd059) == 1) {
+            text(0, 9, "OLD MAN DEMO", 1, 0);
+            continue;
+        }
+        if (i && !max[1] && !W(0xd162)) {
+            text(0, 9, "OAK", 1, 0);
+            continue;
+        }
+        text(0, 1 + i * 8, i ? "YOU" : "FOE", 1, 0);
+        bar(15, 1 + i * 8, width, hp[i], max[i], 0);
+        text(16 + width, 1 + i * 8, status[i], 1, 0);
+        snprintf(val, sizeof val, "%d/%d", hp[i], max[i]);
+        righttext(1 + i * 8, val, 1, 0);
+    }
+    rect(0, 16, 72, 1, 0);
+    text(6, 20, "FIGHT", 0, 0);
+    text(45, 20, "PKMN", 0, 0);
+    text(6, 31, "ITEM", 0, 0);
+    text(45, 31, "RUN", 0, 0);
+    text(x > 12 ? 39 : 0, y > 14 ? 31 : 20, ">", 0, 0);
+}
+
+void yellow_moves(int sel) {
+    char s[24];
+    for (int i = 0; i < 4; i++) {
+        yellow_field(s, 6, 13 + i, 13);
+        yellow_row(i, s, i == sel);
+        if (T(5, 13 + i) == 236)
+            rect(0, i * 8 + 7, 72, 1, 0);
+    }
+    if (W(0xcc35) && W(0xcc35) <= 4 && sel >= 0 && sel < 4)
+        snprintf(s, sizeof s, "SWAP %u>%d", W(0xcc35), sel + 1);
+    else
+        yellow_field(s, 1, 10, 9);
+    yellow_detail(s);
+    yellow_field(s, 1, 11, 9);
+    righttext(35, s, 1, 0);
+}
+
+void yellow_safari(int x, int y) {
+    char s[24];
+    yellow_field(s, 1, 0, 11);
+    yellow_row(0, s, 0);
+    snprintf(s, sizeof s, "L%u", W(0xcff2));
+    righttext(1, s, 1, 0);
+    yellow_field(s, 6, 14, 3);
+    text(1, 10, "BALLS", 1, 0);
+    righttext(10, s, 1, 0);
+    rect(0, 16, 72, 1, 0);
+    text(6, 20, "BALL", 0, 0);
+    text(45, 20, "BAIT", 0, 0);
+    text(6, 31, "ROCK", 0, 0);
+    text(45, 31, "RUN", 0, 0);
+    text(x > 8 ? 39 : 0, y > 14 ? 31 : 20, ">", 0, 0);
+}

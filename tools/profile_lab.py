@@ -1,0 +1,310 @@
+"""Inspect a cartridge, seed an isolated desktop adapter, review a button trace.
+
+See PROFILES.md. This tool does not use serial, firmware packaging, or saves.
+Use only trusted local adapter code. Native code runs with your permissions.
+"""
+
+import argparse
+import base64
+import csv
+import ctypes as c
+import hashlib
+import html
+import json
+from pathlib import Path
+import shutil
+import struct
+import subprocess
+import sys
+import zlib
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent
+YELLOW = "8cbaa499397e4f1a679c992ea9382a2dd7942ab398b48c19829c2d9529de47bf"
+# Conservative subset of the vendor core's gb_init tables. No RTC, special
+# peripherals, rumble, or MBC2 half-byte SRAM in this starting configuration.
+MAPPERS = {0: 0, 1: 1, 2: 1, 3: 1, 8: 0, 9: 0, 17: 3, 18: 3, 19: 3, 25: 5, 26: 5, 27: 5}
+
+
+def cartridge(path):
+    if not 0x150 <= path.stat().st_size <= 8 * 1024 * 1024:
+        raise ValueError("Expected a cartridge header and at most 8 MiB")
+    data = path.read_bytes()
+    kind, size, ram = data[0x147:0x14A]
+    declared = 32768 << size if size <= 8 else None
+    problems = []
+    if ((-sum(data[0x134:0x14D]) - 25) & 255) != data[0x14D]:
+        problems.append("Header checksum mismatch")
+    if declared != len(data):
+        problems.append("Unsupported bank code or incorrect file length")
+    if len(data) > 1048576:
+        problems.append("Beyond the current 1 MiB ROM region")
+    if data[0x143] == 192:
+        problems.append("Color-only cartridge")
+    if kind not in MAPPERS:
+        problems.append("Mapper or peripheral requires separate review")
+    if ram not in (0, 1, 2, 3):
+        problems.append("Unsupported RAM code or more than 32 KiB SRAM")
+    info = dict(
+        sha256=hashlib.sha256(data).hexdigest(),
+        crc32=f"{zlib.crc32(data):08x}",
+        rom_bytes=len(data),
+        cartridge_type=f"{kind:02x}",
+        mapper=MAPPERS.get(kind),
+        ram_code=ram,
+        color_flag=f"{data[0x143]:02x}",
+        header_title=data[0x134:0x143].split(b"\0")[0].decode("ascii", "replace"),
+        draft_blockers=problems,
+    )
+    return data, info
+
+
+def initialize(folder, info):
+    folder.mkdir(parents=True, exist_ok=False)
+    for name in ("adapter.c", "profile_hooks.h"):
+        shutil.copyfile(HERE / "templates" / name, folder / name)
+    (folder / "identity.json").write_text(
+        json.dumps(info, indent=2) + "\n", encoding="utf8"
+    )
+    (folder / "screens.csv").write_text(
+        "view,screen,signal,trace,guest_frame,expected,observed,physical_check\n"
+        "0,unclassified,default,boot,1,requires review,,\n",
+        encoding="utf8",
+    )
+
+
+def compile_host(out, info, draft):
+    core = ROOT / "core"
+    cmd = [
+        "gcc",
+        "-shared",
+        "-O3",
+        "-DSIMULATOR",
+        "-I" + str(core),
+        "-I" + str(ROOT / "vendor"),
+    ]
+    if draft:
+        identity = json.loads((draft / "identity.json").read_text(encoding="utf8"))
+        if identity != info:
+            raise ValueError("Wrong ROM revision or changed draft identity")
+        cmd += ["-DTHGB_ROM_BYTES=" + str(info["rom_bytes"]), "-I" + str(draft)]
+        sources = [draft / "adapter.c"]
+    else:
+        if info["sha256"] != YELLOW:
+            raise ValueError("The Yellow adapter only accepts the supported English ROM")
+        folder = ROOT / "profiles" / "yellow"
+        cmd.append("-I" + str(folder))
+        sources = sorted(folder.glob("*.c"))
+    dll = out / "review.dll"
+    subprocess.run(
+        cmd
+        + [
+            str(core / "machine.c"),
+            str(core / "pixels.c"),
+            str(ROOT / "tools" / "simulator.c"),
+            *map(str, sources),
+            "-o",
+            str(dll),
+        ],
+        check=True,
+    )
+    host = c.CDLL(str(dll.resolve()))
+    host.peek.restype = c.c_void_p
+    return host
+
+
+def png(w, h, pixels):
+    def chunk(tag, b):
+        return (
+            struct.pack(">I", len(b)) + tag + b + struct.pack(">I", zlib.crc32(tag + b))
+        )
+
+    rows = b"".join(b"\0" + pixels[j : j + w] for j in range(0, w * h, w))
+    raw = (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 0, 0, 0, 0))
+        + chunk(b"IDAT", zlib.compress(rows))
+        + chunk(b"IEND", b"")
+    )
+    return base64.b64encode(raw).decode("ascii")
+
+
+def capture(page, n, v, gb, lcd):
+    source = gb.translate(bytes(255 - 85 * (i & 3) for i in range(256)))
+    oled = bytes(
+        255 if lcd[(y // 8) * 72 + x] & (1 << (y % 8)) else 0
+        for y in range(40)
+        for x in range(72)
+    )
+    label = "Unclassified" if v == 0 else f"View {v}"
+    page.write(
+        f"<figure><b>Frame {n:,} · {label}</b>"
+        f'<img width="320" alt="Source" src="data:image/png;base64,{png(160,144,source)}">'
+        f'<img width="432" alt="OLED" src="data:image/png;base64,{png(72,40,oled)}"></figure>\n'
+    )
+
+
+def review(args, rom, info):
+    buttons = args.pad.read_bytes() if args.pad else bytes(args.frames or 600)
+    if args.frames is not None:
+        buttons = buttons[: args.frames]
+        if len(buttons) != args.frames:
+            raise ValueError("Input recording is shorter than the requested run")
+    if len(buttons) < args.start:
+        raise ValueError("No inputs at the requested start frame")
+    out = args.out
+    out.mkdir(parents=True, exist_ok=False)
+    host = compile_host(out, info, args.draft)
+    views, sample, stale = {}, 0, 0
+    digest = hashlib.sha256()
+    for full in (True, False):
+        host.use_full_raster(int(full))
+        if host.machine_init(rom, None, 1):
+            raise ValueError("Cartridge initialization failed")
+        source, oled = host.peek(5), host.peek(6)
+        draws, last, last_n, last_pic, last_lcd = 0, None, -args.every, None, None
+        path = out / "reference.bin"
+        with (out / "screens.html").open(
+            "w" if full else "a", encoding="utf8"
+        ) as page, (out / "frames.csv").open(
+            "w" if full else "a", newline="", encoding="utf8"
+        ) as trace, path.open(
+            "wb" if full else "rb"
+        ) as ref:
+            if full:
+                page.write(
+                    '<!doctype html><meta charset="utf-8"><title>Profile review</title>'
+                    "<style>body{background:#191c20;color:#eee;font:16px system-ui;max-width:820px;margin:2rem auto}"
+                    "figure{margin:1rem 0;padding:1rem;background:#272c30}b{display:block;margin-bottom:1rem}"
+                    "img{image-rendering:pixelated;vertical-align:middle;max-width:48%;height:auto;margin:1%}</style>"
+                    "<h1>Profile review</h1>Game Boy source · Thumby output<br>"
+                    + html.escape(info["header_title"])
+                    + " · "
+                    + info["sha256"][:12]
+                )
+                rows = csv.writer(trace)
+                rows.writerow(
+                    (
+                        "frame",
+                        "view",
+                        "bank",
+                        "pc",
+                        "white_pixels",
+                        "source_changed",
+                        "oled_changed",
+                        "sample",
+                    )
+                )
+            for n, key in enumerate(buttons, 1):
+                if host.run(1, key):
+                    raise ValueError(
+                        f"CPU fault at guest frame {n}, PC {host.info(1):04x}"
+                    )
+                if host.info(4) == draws:
+                    continue
+                draws += 1
+                v = host.info(8)
+                lcd = c.string_at(oled, 360)
+                record = struct.pack("<II", n, v) + lcd
+                if not full:
+                    if record != ref.read(len(record)):
+                        raise ValueError(f"Raster mismatch at frame {n}, view {v}")
+                    continue
+                ref.write(record)
+                digest.update(bytes([v]) + lcd)
+                pic = c.string_at(source, 23040)
+                a, b = pic != last_pic, lcd != last_lcd
+                stale += int(a and not b)
+                views[v] = views.get(v, 0) + 1
+                show = (
+                    n >= args.start
+                    and sample < args.limit
+                    and (v != last or n - last_n >= args.every)
+                )
+                if show:
+                    capture(page, n, v, pic, lcd)
+                    last_n = n
+                    sample += 1
+                rows.writerow(
+                    (
+                        n,
+                        v,
+                        host.info(3),
+                        f"{host.info(1):04x}",
+                        sum(x.bit_count() for x in lcd),
+                        int(a),
+                        int(b),
+                        int(show),
+                    )
+                )
+                last, last_pic, last_lcd = v, pic, lcd
+            if not draws or host.info(0) != len(buttons) or (not full and ref.read(1)):
+                raise ValueError("Incomplete replay")
+    if not sample:
+        raise ValueError("No display update in the requested sampling interval")
+    report = dict(
+        rom=info["sha256"],
+        inputs=hashlib.sha256(buttons).hexdigest(),
+        frames=len(buttons),
+        display_updates=draws,
+        layouts=views,
+        source_changed_oled_held=stale,
+        samples=sample,
+        raster_match=True,
+        screen_sha256=digest.hexdigest(),
+    )
+    summary = json.dumps(report, indent=2)
+    (out / "report.json").write_text(summary + "\n", encoding="utf8")
+    # Keep failures for diagnosis. Successful comparisons only need the digest.
+    path.unlink()
+    print(summary)
+
+
+def positive(s):
+    n = int(s)
+    if n <= 0:
+        raise argparse.ArgumentTypeError("Use a positive count")
+    return n
+
+
+def main():
+    cli = argparse.ArgumentParser(description=__doc__)
+    sub = cli.add_subparsers(dest="mode", required=True)
+    for name in ("inspect", "init", "review"):
+        p = sub.add_parser(name)
+        p.add_argument("rom", type=Path)
+        if name == "init":
+            p.add_argument("folder", type=Path)
+        if name == "review":
+            group = p.add_mutually_exclusive_group(required=True)
+            group.add_argument("--draft", type=Path)
+            group.add_argument("--yellow", action="store_true")
+            p.add_argument("--out", type=Path, required=True)
+            p.add_argument("--pad", type=Path)
+            p.add_argument("--frames", type=positive)
+            p.add_argument(
+                "--start",
+                type=positive,
+                default=1,
+                help="First frame eligible for the gallery",
+            )
+            p.add_argument("--every", type=positive, default=120)
+            p.add_argument("--limit", type=positive, default=120)
+    args = cli.parse_args()
+    data, info = cartridge(args.rom)
+    if args.mode == "inspect":
+        print(json.dumps(info, indent=2))
+        return
+    if info["draft_blockers"]:
+        cli.error(" / ".join(info["draft_blockers"]))
+    if args.mode == "init":
+        initialize(args.folder, info)
+    else:
+        review(args, data, info)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (ValueError, OSError, subprocess.CalledProcessError) as e:
+        sys.exit(str(e))

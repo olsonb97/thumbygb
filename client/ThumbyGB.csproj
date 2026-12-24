@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <ApplicationIcon>ThumbyGB.ico</ApplicationIcon>
+    <AssemblyTitle>ThumbyGB Companion</AssemblyTitle>
+    <Product>ThumbyGB</Product>
+    <Description>Install Game Boy games and transfer saves on the original Thumby.</Description>
+    <Version>1.0.0</Version>
+    <TargetFramework>net48</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <LangVersion>12</LangVersion>
+    <CodePage>65001</CodePage>
+    <DebugType>none</DebugType>
+    <AutoGenerateBindingRedirects>false</AutoGenerateBindingRedirects>
+    <AutomaticallyUseReferenceAssemblyPackages>false</AutomaticallyUseReferenceAssemblyPackages>
+    <FirmwarePath Condition="'$(FirmwarePath)' == ''">$(MSBuildProjectDirectory)\..\build\ThumbyGB.bin</FirmwarePath>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="Microsoft.CSharp" />
+    <EmbeddedResource Include="$(FirmwarePath)" LogicalName="firmware.bin" />
+  </ItemGroup>
+</Project>

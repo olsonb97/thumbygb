@@ -1,0 +1,48 @@
+cmake_minimum_required(VERSION 3.20)
+set(PICO_BOARD pico)
+set(PICO_NO_PICOTOOL 1)
+include("$ENV{PICO_SDK_PATH}/external/pico_sdk_import.cmake")
+
+project(ThumbyGB C CXX ASM)
+pico_sdk_init()
+
+set(YELLOW_SOURCES
+    profiles/yellow/battle.c
+    profiles/yellow/field.c
+    profiles/yellow/layout.c
+    profiles/yellow/menus.c
+    profiles/yellow/minigames.c
+    profiles/yellow/render.c
+    profiles/yellow/scenes.c
+)
+
+add_executable(ThumbyGB
+    core/input.c
+    core/machine.c
+    core/pixels.c
+    device/main.c
+    device/playback.c
+    vendor/minigb_apu.c
+    ${YELLOW_SOURCES}
+)
+target_include_directories(ThumbyGB PRIVATE core device profiles/yellow vendor)
+target_link_libraries(ThumbyGB PRIVATE
+    pico_stdlib pico_unique_id hardware_dma hardware_flash hardware_pwm hardware_spi hardware_sync
+)
+target_compile_definitions(ThumbyGB PRIVATE
+    ENABLE_SOUND=1
+    MINIGB_APU_AUDIO_FORMAT_S16SYS=1
+    AUDIO_SAMPLE_RATE=11946
+    PICO_STDIO_USB_STDOUT_TIMEOUT_US=15000
+    PICO_STACK_SIZE=4096
+    USBD_PRODUCT="ThumbyGB"
+    PICO_STDIO_USB_ENABLE_RESET_VIA_BAUD_RATE=0
+)
+
+# The renderer shares SRAM with the emulator, guest memory and audio buffers.
+target_compile_options(ThumbyGB PRIVATE -O3)
+set_source_files_properties(core/pixels.c ${YELLOW_SOURCES} PROPERTIES COMPILE_OPTIONS "-Os")
+pico_set_binary_type(ThumbyGB copy_to_ram)
+pico_enable_stdio_usb(ThumbyGB 1)
+pico_enable_stdio_uart(ThumbyGB 0)
+pico_add_bin_output(ThumbyGB)
