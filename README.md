@@ -4,19 +4,28 @@
 
 [Games](#game-compatibility) · [Companion](#windows-companion) · [Install](#install) · [Add a game](PROFILES.md)
 
-![The same Pokémon Yellow encounter on Game Boy and ThumbyGB, with “Wild RATTATA appeared!” filling the Thumby screen](docs/screens/dialogue.png)
+![A Pokémon Yellow battle against Flareon on Game Boy, alongside ThumbyGB’s attack view and command menu with FIGHT selected](docs/screens/battle.png)
 
-The Thumby has one-eighth as many pixels as a Game Boy. ThumbyGB gives dialogue the entire screen so you can read it without zooming in.
+ThumbyGB switches between two views during battle. Both HP bars stay visible while you choose a command, then the attack fills the screen.
 
 > **AI disclosure** · OpenAI Codex contributed substantially to development, testing, and documentation.
 
 ## How it works
 
-[Peanut-GB](https://github.com/deltabeard/Peanut-GB) emulates the original game. A profile for each title adapts the display as you play. In Pokémon Yellow, both HP bars share the screen with your battle commands. Attacks get the full screen.
+[Peanut-GB](https://github.com/deltabeard/Peanut-GB) emulates the original game. Each game’s profile switches layouts automatically as you explore, open menus, and battle.
 
-![Battle commands, attack view, inventory, Town Map, Game Corner slots and Pikachu’s Beach on Thumby](docs/screens/gameplay.png)
+![Move selection, party, inventory, Town Map, Game Corner slots and Pikachu’s Beach on Thumby](docs/screens/gameplay.png)
 
 Even the minigames have custom layouts. The Game Corner fits all three reels beside your balance and payout. Pikachu’s Beach keeps the next wave in view.
+
+<details>
+<summary>How dialogue fits on the screen</summary>
+
+Text fills the screen while you read. Press **A** to advance and the game switches back to the action automatically.
+
+![The same Pokémon Yellow encounter on Game Boy and ThumbyGB, with “Wild RATTATA appeared!” filling the Thumby screen](docs/screens/dialogue.png)
+
+</details>
 
 ## Windows companion
 
