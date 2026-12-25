@@ -69,6 +69,35 @@ func (l *link) identifyStock(usbSerial string, sleep func(time.Duration)) (strin
 	return strings.ToUpper(id), nil
 }
 
+// BackupStock saves a verified image and restarts MicroPython in stock mode.
+func (c *Client) BackupStock(b Board, path string, report Progress) (err error) {
+	if !b.Stock || path == "" {
+		return errors.New("connect a stock Thumby and choose a backup file")
+	}
+	l, err := c.session(b)
+	if err != nil {
+		return err
+	}
+	defer l.Close()
+	if _, err = l.identifyStock(b.USBSerial, c.sleep); err != nil {
+		return err
+	}
+	defer func() {
+		if resetErr := l.send("machine.reset()\x04"); resetErr != nil {
+			err = errors.Join(err, fmt.Errorf("restart the Thumby to return to the stock menu: %w", resetErr))
+		}
+	}()
+	restore, err := l.stockBackup(report)
+	if err != nil {
+		return err
+	}
+	if err := writeFile(path, restore, nil); err != nil {
+		return fmt.Errorf("could not save the stock firmware backup: %w", err)
+	}
+	report("Stock firmware backup saved.")
+	return nil
+}
+
 // Read twice before creating a restorable UF2 from the entire device.
 func (l *link) stockBackup(report Progress) ([]byte, error) {
 	data := make([]byte, FlashSize)

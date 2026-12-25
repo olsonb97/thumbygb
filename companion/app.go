@@ -19,7 +19,8 @@ import (
 // the App methods below, never paths or serial commands from JavaScript.
 type deviceClient interface {
 	Find(*device.Board) (*device.Board, error)
-	Flash(device.Board, *device.Image, device.FlashBackups, device.Progress) error
+	Flash(device.Board, *device.Image, device.SaveBackupPicker, device.Progress) error
+	BackupStock(device.Board, string, device.Progress) error
 	Upload(device.Board, []byte, device.SaveBackupPicker, device.Progress) error
 	Download(device.Board, string, os.FileInfo, device.Progress) error
 }
@@ -197,7 +198,7 @@ const restart = "\n\nThe Thumby will restart. Unsaved progress will be lost. Kee
 
 var errDeviceChanged = errors.New("device or save changed since the last check. Review the connected Thumby and retry")
 
-func (a *App) Flash(revision int, settings device.Settings, backupStock bool) (string, error) {
+func (a *App) Flash(revision int, settings device.Settings) (string, error) {
 	if !a.begin(false) {
 		return "", errBusy
 	}
@@ -214,27 +215,19 @@ func (a *App) Flash(revision int, settings device.Settings, backupStock bool) (s
 	}
 	b := *a.board
 	msg := fmt.Sprintf("Install %s?\n\n%s", a.game.Title, strings.Join(details, "\n"))
-	var backups device.FlashBackups
+	var chooseSaveBackup device.SaveBackupPicker
 	switch {
-	case b.Stock && backupStock:
-		msg += "\nChoose where to save a copy of the original firmware and files before flashing."
 	case b.Stock:
-		msg += "\nThis erases the original firmware and files. Choose Back up and flash to keep a copy."
+		msg += "\nThis replaces the stock firmware and files. Use Back up firmware in Your Thumby to keep a copy."
 	case b.HasSave() && b.Game != a.game:
 		msg += "\nThis replaces the current save. Choose a backup file before flashing."
-		backups.Save = a.saveBackupPicker(b.Game.SaveName)
+		chooseSaveBackup = a.saveBackupPicker(b.Game.SaveName)
 	case b.HasSave():
 		msg += "\nYour current save will stay on the Thumby."
 	}
 	ok, err := a.confirm("Flash Thumby", msg+restart)
 	if err != nil || !ok {
 		return "", err
-	}
-	if b.Stock && backupStock {
-		backups.StockPath, err = a.pickBackup("Save stock firmware backup", "Thumby stock", ".uf2", stockBackupFilter)
-		if err != nil || backups.StockPath == "" {
-			return "", err
-		}
 	}
 	// Re-read and validate after the dialog, even when the same file was already checked.
 	im, err := a.game.Package(firmwareBundle(), a.path, settings)
@@ -243,11 +236,35 @@ func (a *App) Flash(revision int, settings device.Settings, backupStock bool) (s
 	}
 	a.board = nil
 	var result string
-	err = a.client.Flash(b, im, backups, a.progress(&result))
+	err = a.client.Flash(b, im, chooseSaveBackup, a.progress(&result))
 	if errors.Is(err, device.ErrBackupCanceled) {
 		return "", nil
 	}
 	return result, err
+}
+
+func (a *App) BackupFirmware(revision int) (string, error) {
+	if !a.begin(false) {
+		return "", errBusy
+	}
+	defer a.end()
+	if revision != a.revision {
+		return "", errDeviceChanged
+	}
+	if a.board == nil || !a.board.Stock {
+		return "", errors.New("connect a Thumby running the stock firmware")
+	}
+	b := *a.board
+	path, err := a.pickBackup("Save stock firmware backup", "Thumby stock", ".uf2", stockBackupFilter)
+	if err != nil || path == "" {
+		return "", err
+	}
+	a.board = nil
+	var status string
+	if err = a.client.BackupStock(b, path, a.progress(&status)); err != nil {
+		return status, err
+	}
+	return "Saved " + filepath.Base(path) + ".", nil
 }
 
 func (a *App) progress(last *string) device.Progress {

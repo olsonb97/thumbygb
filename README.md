@@ -42,7 +42,7 @@ The companion checks that your game file matches a supported ROM revision.
 
 ## Install
 
-Flashing a stock Thumby replaces its firmware and files. **Back up and flash** saves a verified `.uf2` copy to a location you choose. Keep it to [restore the original firmware](#restore-the-original-firmware).
+Flashing a stock Thumby replaces its firmware and files. **Back up firmware…** under **Your Thumby** saves a verified `.uf2` copy to a location you choose. Keep it to [restore the original firmware](#restore-the-original-firmware).
 
 Choose the ZIP for your platform from [GitHub Releases](https://github.com/olsonb97/thumbygb/releases/latest). Windows builds are unsigned. macOS builds are ad hoc signed and unnotarized.
 
@@ -55,7 +55,7 @@ Choose the ZIP for your platform from [GitHub Releases](https://github.com/olson
 1. Extract the ZIP and open the versioned ThumbyGB app. On Linux, mark the extracted binary executable if your archive manager dropped its permissions.
 2. Plug in your Thumby and turn it on. Close any serial monitor and disconnect other RP2040 boards.
 3. Pick a game and select your ROM. Use **Choose file…** to change the selection.
-4. Choose your **Firmware settings** and any **Game settings**, then click **Back up and flash** or **Flash to Thumby**. Leave USB connected until the app verifies the restarted device.
+4. Choose your **Firmware settings** and any **Game settings**, then click **Flash to Thumby**. Leave USB connected until the app verifies the restarted device.
 
 Yellow’s overworld zoom defaults to 100%. Sound is off by default, and grayscale defaults to dithered. Temporal grayscale is experimental and can show flicker or bands depending on the OLED. Reflashing the same game to change these settings preserves your last in-game save.
 

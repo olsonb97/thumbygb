@@ -96,29 +96,24 @@ type SaveBackupPicker func() (string, error)
 
 var ErrBackupCanceled = errors.New("backup canceled")
 
-type FlashBackups struct {
-	StockPath string
-	Save      SaveBackupPicker
-}
-
 type transfer struct {
-	image   *Image
-	upload  []byte
-	backups FlashBackups
+	image      *Image
+	upload     []byte
+	saveBackup SaveBackupPicker
 }
 
-func (c *Client) Flash(b Board, im *Image, backups FlashBackups, report Progress) error {
+func (c *Client) Flash(b Board, im *Image, saveBackup SaveBackupPicker, report Progress) error {
 	if im == nil || len(im.Data) != GameEnd || im.Game == nil {
 		return errors.New("missing cartridge")
 	}
-	return c.transfer(b, transfer{image: im, backups: backups}, report)
+	return c.transfer(b, transfer{image: im, saveBackup: saveBackup}, report)
 }
 
 func (c *Client) Upload(b Board, save []byte, chooseBackup SaveBackupPicker, report Progress) error {
 	if !b.Ready() || !b.Game.Valid(save) {
 		return errors.New("invalid save or device not ready")
 	}
-	return c.transfer(b, transfer{upload: save, backups: FlashBackups{Save: chooseBackup}}, report)
+	return c.transfer(b, transfer{upload: save, saveBackup: chooseBackup}, report)
 }
 
 func (c *Client) transfer(b Board, t transfer, report Progress) error {
@@ -173,20 +168,11 @@ func (c *Client) transfer(b Board, t transfer, report Progress) error {
 	if err != nil {
 		return err
 	}
-	if b.Stock && t.backups.StockPath != "" {
-		restore, err := l.stockBackup(report)
-		if err != nil {
-			return err
-		}
-		if err := writeFile(t.backups.StockPath, restore, nil); err != nil {
-			return fmt.Errorf("could not save the stock firmware backup: %w", err)
-		}
-	}
 	if current != nil && !bytes.Equal(current, save) {
-		if t.backups.Save == nil {
+		if t.saveBackup == nil {
 			return errors.New("choose a backup file before replacing the current save")
 		}
-		path, err := t.backups.Save()
+		path, err := t.saveBackup()
 		if err != nil {
 			return err
 		}

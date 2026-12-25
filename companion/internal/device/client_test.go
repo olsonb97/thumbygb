@@ -23,6 +23,7 @@ type simulator struct {
 	boot          bool
 	flash         []byte
 	pages, writes int
+	stockRestarts int
 	fault         string
 }
 
@@ -178,6 +179,11 @@ func (c *console) Write(b []byte) (int, error) {
 		}
 		fmt.Fprintf(&c.in, "OK%x\r\n\x04\x04>", s.flash[offset:offset+4096])
 		s.pages++
+	case cmd == "machine.reset()\x04":
+		if !s.ep.Stock {
+			s.t.Fatal("stock reset sent to a custom device")
+		}
+		s.stockRestarts++
 	case cmd == "machine.bootloader()\x04":
 		s.boot = true
 	case cmd == "TGB?\n":
@@ -247,14 +253,20 @@ func TestInstallAndSaves(t *testing.T) {
 	c := s.client
 	stock := bytes.Clone(s.flash)
 	root := t.TempDir()
-	im := testImage(1)
 	stockPath := filepath.Join(root, "stock.uf2")
-	if err := c.Flash(s.find(), im, FlashBackups{StockPath: stockPath}, ignore); err != nil {
+	if err := c.BackupStock(s.find(), stockPath, ignore); err != nil {
 		t.Fatal(err)
+	}
+	if s.writes != 0 || s.boot || s.stockRestarts != 1 || !bytes.Equal(s.flash, stock) {
+		t.Fatal("stock backup modified the device")
 	}
 	restore, err := uf2(stock, nil)
 	if err != nil || s.pages != 1024 || !bytes.Equal(mustRead(t, stockPath), restore) {
 		t.Fatal("recovery mismatch")
+	}
+	im := testImage(1)
+	if err := c.Flash(s.find(), im, nil, ignore); err != nil {
+		t.Fatal(err)
 	}
 	if s.find().HasSave() || !bytes.Equal(s.flash[:GameEnd], im.Data) {
 		t.Fatal("incorrect first install")
@@ -299,7 +311,7 @@ func TestInstallAndSaves(t *testing.T) {
 	}
 	s.flash[0x1f0100] = 42 // sentinel in second save slot
 	protected := bytes.Clone(s.flash[ROMOffset:])
-	if err := c.Flash(s.find(), testImage(0x505), FlashBackups{}, ignore); err != nil {
+	if err := c.Flash(s.find(), testImage(0x505), nil, ignore); err != nil {
 		t.Fatal(err)
 	}
 	if s.writes != 4 || !bytes.Equal(protected, s.flash[ROMOffset:]) {
@@ -311,14 +323,14 @@ func TestAbortBeforeWriting(t *testing.T) {
 	t.Run("stock USB serial mismatch", func(t *testing.T) {
 		s := newBoard(t, true)
 		s.ep.USBSerial = "FEDCBA9876543210"
-		err := s.client.Flash(s.find(), testImage(1), FlashBackups{StockPath: filepath.Join(t.TempDir(), "stock.uf2")}, ignore)
+		err := s.client.BackupStock(s.find(), filepath.Join(t.TempDir(), "stock.uf2"), ignore)
 		if err == nil || !strings.Contains(err.Error(), "does not match the USB serial") || s.pages != 0 || s.writes != 0 || s.boot {
 			t.Fatal("unexpected stock identity was accepted", err)
 		}
 	})
-	for _, fault := range []string{"unstable", "checksum", "timeout", "malformed", "changed", "late dirty", "busy", "saving", "serial", "duplicate", "existing drive"} {
+	for _, fault := range []string{"checksum", "timeout", "malformed", "changed", "late dirty", "busy", "saving", "serial", "duplicate", "existing drive"} {
 		t.Run(fault, func(t *testing.T) {
-			s := newBoard(t, fault == "unstable")
+			s := newBoard(t, false)
 			b := s.find()
 			s.fault = fault
 			switch fault {
@@ -329,7 +341,7 @@ func TestAbortBeforeWriting(t *testing.T) {
 			case "existing drive":
 				s.client.drives = func() ([]volume, error) { return []volume{{"other", "2"}}, nil }
 			}
-			if err := s.client.Flash(b, testImage(1), FlashBackups{StockPath: filepath.Join(t.TempDir(), "stock.uf2")}, ignore); err == nil || s.boot || s.writes != 0 {
+			if err := s.client.Flash(b, testImage(1), nil, ignore); err == nil || s.boot || s.writes != 0 {
 				t.Fatal("unsafe operation", err)
 			}
 		})
@@ -341,7 +353,7 @@ func TestRestartVerification(t *testing.T) {
 		t.Run(fault, func(t *testing.T) {
 			s := newBoard(t, false)
 			s.fault = fault
-			err := s.client.Flash(s.find(), testImage(5), FlashBackups{}, ignore)
+			err := s.client.Flash(s.find(), testImage(5), nil, ignore)
 			if s.writes != 1 || (err == nil) != (fault == "legacy") {
 				t.Fatal("unexpected verification result", err)
 			}
@@ -367,15 +379,28 @@ func TestBootDriveIdentity(t *testing.T) {
 	}
 }
 
+func TestStockBackupRejectsUnstableReads(t *testing.T) {
+	s := newBoard(t, true)
+	s.fault = "unstable"
+	path := filepath.Join(t.TempDir(), "stock.uf2")
+	err := s.client.BackupStock(s.find(), path, ignore)
+	if err == nil || !strings.Contains(err.Error(), "backup reads differ") || s.writes != 0 || s.stockRestarts != 1 {
+		t.Fatal("unstable stock firmware read was accepted", err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatal("unverified stock backup left on disk", err)
+	}
+}
+
 func TestFlashStockWithoutBackupStillChecksIdentity(t *testing.T) {
 	s := newBoard(t, true)
 	b := s.find()
 	s.id = "FEDCBA9876543210"
-	if err := s.client.Flash(b, testImage(1), FlashBackups{}, ignore); err == nil || s.boot || s.writes != 0 {
+	if err := s.client.Flash(b, testImage(1), nil, ignore); err == nil || s.boot || s.writes != 0 {
 		t.Fatal("stock serial mismatch was accepted", err)
 	}
 	s.id = b.USBSerial
-	if err := s.client.Flash(b, testImage(1), FlashBackups{}, ignore); err != nil || s.pages != 0 || s.writes != 1 {
+	if err := s.client.Flash(b, testImage(1), nil, ignore); err != nil || s.pages != 0 || s.writes != 1 {
 		t.Fatal("stock flash without a backup failed", err)
 	}
 }

@@ -29,7 +29,7 @@ func TestBothSlots(t *testing.T) {
 			t.Fatal("wrong active slot")
 		}
 		pages := bytes.Clone(s.flash[SaveOffset:])
-		if err := s.client.Flash(s.find(), testImage(0x305), FlashBackups{}, ignore); err != nil {
+		if err := s.client.Flash(s.find(), testImage(0x305), nil, ignore); err != nil {
 			t.Fatal(err)
 		}
 		if !bytes.Equal(pages, s.flash[SaveOffset:]) {
@@ -52,7 +52,7 @@ func TestStoppedRecoveryIsReadOnly(t *testing.T) {
 	if !bytes.Equal(mustRead(t, dst), sampleSave()) {
 		t.Fatal("incorrect rescue data")
 	}
-	if s.client.Flash(b, testImage(5), FlashBackups{}, ignore) == nil || s.client.Upload(b, sampleSave(), nil, ignore) == nil || s.writes != 0 || s.boot {
+	if s.client.Flash(b, testImage(5), nil, ignore) == nil || s.client.Upload(b, sampleSave(), nil, ignore) == nil || s.writes != 0 || s.boot {
 		t.Fatal("allowed a write while halted")
 	}
 }
@@ -67,7 +67,7 @@ func TestBackupFailurePreservesDevice(t *testing.T) {
 		}
 		var err error
 		if stock {
-			err = s.client.Flash(s.find(), testImage(5), FlashBackups{StockPath: p}, ignore)
+			err = s.client.BackupStock(s.find(), p, ignore)
 		} else {
 			newSave := sampleSave()
 			newSave[10]++

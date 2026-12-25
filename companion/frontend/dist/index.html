@@ -55,18 +55,18 @@
     </dl>
     <section class="flash-actions" aria-label="Flash">
       <p id="status" class="status" role="status"></p>
-      <div class="flash-row">
-        <label id="stock-backup-choice" class="stock-backup" hidden>
-          <input type="checkbox" id="stock-backup" checked>Back up stock firmware
-        </label>
-        <button id="flash" disabled>Flash to Thumby</button>
-      </div>
+      <button id="flash" disabled>Flash to Thumby</button>
     </section>
   </section>
 
   <aside class="panel device-panel" aria-labelledby="device-heading">
     <h2 id="device-heading">Your Thumby</h2>
     <p id="device" role="status">Finding device&hellip;</p>
+    <section id="stock-tools" class="stock-tools" aria-labelledby="stock-heading" hidden>
+      <h3 id="stock-heading">Stock firmware</h3>
+      <button id="backup-firmware" title="Save a restorable copy of the original firmware and files. Your Thumby restarts afterward." disabled>Back up firmware&hellip;</button>
+    </section>
+    <p id="backup-status" class="status" role="status"></p>
     <section class="saves" aria-labelledby="save-heading">
       <h3 id="save-heading">Save file</h3>
       <p id="save-state"></p>
