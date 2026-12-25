@@ -82,7 +82,57 @@ static void battle_pixel(int x, int y, int ink, bool invert) {
     }
 }
 
+static bool battle_entering(void) {
+    if (g.bank != 0x0f)
+        return false;
+    if (g.pc >= 0x40c4 && g.pc < 0x40de)
+        return true;
+    for (int i = g.sp; i >= 0xdf00 && i < 0xdfff; i += 2) {
+        unsigned addr = W(i) | (W(i + 1) << 8);
+        if (addr == 0x40ca || addr == 0x40d3 || addr == 0x40d6)
+            return true;
+    }
+    return false;
+}
+
+static int entrance_shade(int x, int y, bool player, int mask) {
+    if (x < 0 || x >= 160 || y < 0 || y >= (player ? 96 : 56))
+        return 0;
+    uint8_t pixel = g.frame[y][x];
+    // The trainer's head is an OBJ above the scanline scroll split.
+    // Below that line the lower part comes from the scrolling background.
+    if (((pixel & 32) == 0) != (player && y < 64))
+        return 0;
+    return (pixel & 3) ^ mask;
+}
+
+static int entrance_ink(int x, int right, int y, int bottom, bool player, int mask) {
+    return battle_ink(entrance_shade(x, y, player, mask), entrance_shade(right, y, player, mask),
+                      entrance_shade(x, bottom, player, mask), entrance_shade(right, bottom, player, mask));
+}
+
+static void battle_entrance(void) {
+    // The Game Boy slides two layers horizontally. Anchor each one to
+    // its final position so the middle of the screen cannot bend the motion.
+    bool invert = (g.io[0x47] & 3) >= 2;
+    int mask = invert ? 3 : 0;
+    for (int y = 0; y < HEIGHT; y++) {
+        int top = y * 7 / 4, bottom = (y + 1) * 7 / 4 - 1;
+        for (int x = 0; x < WIDTH; x++) {
+            int left = x * 7 / 4, right = (x + 1) * 7 / 4 - 1;
+            int foe = entrance_ink(left + 26, right + 26, top, bottom, false, mask);
+            int player = entrance_ink(left + 8, right + 8, top + 26, bottom + 26, true, mask);
+            battle_pixel(x, y, foe > player ? foe : player, invert);
+        }
+    }
+}
+
 void yellow_battle_action(void) {
+    if (battle_entering()) {
+        battle_entrance();
+        return;
+    }
+
     bool foe = T(1, 3) == 0x74 && T(10, 3) == 0x78;
     bool player = T(9, 11) == 0x6f && T(18, 11) == 0x77;
     // Attack effects reuse the working tilemap before the visible window
