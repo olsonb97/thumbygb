@@ -31,7 +31,6 @@ const grayscale = element<HTMLSelectElement>("grayscale")
 const profileFields = element("profile-fields")
 const profileInputs = new Map<string, HTMLInputElement>()
 const flash = element<HTMLButtonElement>("flash")
-const stockTools = element("stock-tools")
 const backup = element<HTMLButtonElement>("backup-firmware")
 const backupStatus = element("backup-status")
 const download = element<HTMLButtonElement>("download")
@@ -60,7 +59,6 @@ function update() {
   upload.disabled = busy || !deviceState?.Ready
   const valid = !!file?.Name && !file.Problem
   const stock = !!deviceState?.Stock
-  stockTools.hidden = !stock
   backup.disabled = busy || !stock
   flash.disabled = busy || !valid || !game || !deviceState?.Connected
   fileLabel.textContent = file?.Name
