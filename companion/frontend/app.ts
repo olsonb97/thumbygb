@@ -27,21 +27,25 @@ const picker = element<HTMLSelectElement>("game")
 const browse = element<HTMLButtonElement>("browse")
 const sound = element<HTMLInputElement>("sound")
 const grayscale = element<HTMLSelectElement>("grayscale")
-const profileSettings = element("profile-settings")
+const profileFields = element("profile-fields")
 const profileInputs = new Map<string, HTMLInputElement>()
 const flash = element<HTMLButtonElement>("flash")
 const download = element<HTMLButtonElement>("download")
 const upload = element<HTMLButtonElement>("upload")
 const device = element("device")
 const fileLabel = element("file")
-const statusLine = element("status")
+const fileProblem = element("file-problem")
+const flashStatus = element("status")
+const saveState = element("save-state")
+const saveStatus = element("save-status")
 let games: Game[] = []
 let deviceState: DeviceState | undefined
-let busy = false
+let activeStatus: HTMLElement | undefined
 let discovery: Promise<void> | undefined
 let file: FileChoice | undefined
 
 function update() {
+  const busy = !!activeStatus
   const game = games[picker.selectedIndex - 1]
   picker.disabled = busy || !games.length
   browse.disabled = busy || !game
@@ -54,15 +58,18 @@ function update() {
   flash.disabled = busy || !valid || !game || !deviceState?.Connected
   fileLabel.textContent = file?.Name
     ? (valid ? "✓  " : "✕  ") + file.Name
-    : game ? "Choose a .gb or .gbc file." : "Select a game first."
-  fileLabel.title = file?.Problem ? file.Name + "\n" + file.Problem : file?.Name ?? ""
+    : "No file selected"
+  fileLabel.title = file?.Name ?? ""
+  fileProblem.textContent = file?.Problem ?? ""
+  saveState.textContent = deviceState?.Ready && !deviceState.CanDownload ? "No save on this Thumby." : ""
+  device.classList.toggle("connected", !!deviceState?.Connected)
   fileLabel.classList.toggle("valid", valid)
   fileLabel.classList.toggle("invalid", !!file?.Problem)
 }
 
-function message(text: string, error = false) {
-  statusLine.textContent = text
-  statusLine.classList.toggle("error", error)
+function message(target: HTMLElement, text: string, error = false) {
+  target.textContent = text
+  target.classList.toggle("error", error)
 }
 
 function errorMessage(error: unknown) {
@@ -71,7 +78,7 @@ function errorMessage(error: unknown) {
 }
 
 function poll() {
-  if (busy || discovery) return
+  if (activeStatus || discovery) return
   discovery = window.go.main.App.Poll().then(state => {
     deviceState = state
     device.textContent = state.Device
@@ -86,20 +93,20 @@ function poll() {
   })
 }
 
-async function perform(action: (revision: number) => Promise<string>) {
-  if (busy) return
+async function perform(status: HTMLElement, action: (revision: number) => Promise<string>) {
+  if (activeStatus) return
   // Keep the device the user clicked, even if an in-flight poll finishes later.
   const revision = deviceState?.Revision ?? -1
-  busy = true
-  message("")
+  activeStatus = status
+  message(status, "")
   update()
   try {
     await discovery
-    message(await action(revision))
+    message(status, await action(revision))
   } catch (error) {
-    message(errorMessage(error), true)
+    message(status, errorMessage(error), true)
   } finally {
-    busy = false
+    activeStatus = undefined
     deviceState = undefined
     update()
     poll()
@@ -108,13 +115,14 @@ async function perform(action: (revision: number) => Promise<string>) {
 
 function showProfileSettings(game: Game | undefined) {
   profileInputs.clear()
-  profileSettings.replaceChildren()
+  profileFields.replaceChildren()
   const sliders = game?.Sliders ?? []
-  profileSettings.hidden = !sliders.length
-  if (!sliders.length) return
-  const heading = document.createElement("h2")
-  heading.textContent = "Game settings"
-  profileSettings.append(heading)
+  if (!sliders.length) {
+    const note = document.createElement("p")
+    note.className = "status"
+    note.textContent = game ? "No settings for this profile." : "Choose a game to see its settings."
+    profileFields.append(note)
+  }
   for (const slider of sliders) {
     const row = document.createElement("div")
     row.className = "setting-row"
@@ -138,7 +146,7 @@ function showProfileSettings(game: Game | undefined) {
     input.oninput = showValue
     showValue()
     row.append(label, output, input)
-    profileSettings.append(row)
+    profileFields.append(row)
     profileInputs.set(slider.ID, input)
   }
 }
@@ -146,8 +154,8 @@ function showProfileSettings(game: Game | undefined) {
 function choose(rebrowse: boolean) {
   if (!rebrowse) file = undefined
   const index = picker.selectedIndex - 1
-  if (index < 0) { update(); message(""); return }
-  void perform(async () => {
+  if (index < 0) { update(); message(flashStatus, ""); return }
+  void perform(flashStatus, async () => {
     const choice = await window.go.main.App.Choose(index, rebrowse)
     if (choice.Name) file = choice
     return ""
@@ -157,9 +165,12 @@ function choose(rebrowse: boolean) {
 window.addEventListener("DOMContentLoaded", async () => {
   try {
     const api = window.go.main.App
-    window.runtime.EventsOn("progress", value => { if (busy) message(value) })
+    window.runtime.EventsOn("progress", value => {
+      if (activeStatus) message(activeStatus, value)
+    })
     games = await api.Games()
     games.forEach((game, i) => picker.add(new Option(game.Label, String(i))))
+    showProfileSettings(undefined)
     picker.onchange = () => {
       const game = games[picker.selectedIndex - 1]
       if (!game?.Sound) sound.checked = false
@@ -172,14 +183,14 @@ window.addEventListener("DOMContentLoaded", async () => {
         Firmware: { Sound: sound.checked && !sound.disabled, TemporalGray: grayscale.value === "temporal" },
         Profile: Object.fromEntries(Array.from(profileInputs, ([id, input]) => [id, input.valueAsNumber])),
       }
-      void perform(revision => api.Flash(revision, settings))
+      void perform(flashStatus, revision => api.Flash(revision, settings))
     }
-    upload.onclick = () => perform(revision => api.Upload(revision))
-    download.onclick = () => perform(revision => api.Download(revision))
+    upload.onclick = () => perform(saveStatus, revision => api.Upload(revision))
+    download.onclick = () => perform(saveStatus, revision => api.Download(revision))
     update()
     poll()
     setInterval(poll, 3000)
   } catch (error) {
-    message("Could not start the companion. " + String(error), true)
+    message(flashStatus, "Could not start the companion. " + String(error), true)
   }
 })

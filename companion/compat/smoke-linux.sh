@@ -13,7 +13,7 @@ test "$title" = "ThumbyGB $version"
 xdotool windowfocus --sync "$window"
 for attempt in {1..10}; do
   sleep 1
-  xdotool mousemove --window "$window" 162 149 click 1
+  xdotool mousemove --window "$window" 162 169 click 1
   sleep 0.25
   xdotool key End Return
   if timeout 2 xdotool search --sync --onlyvisible --name "Choose the .* game file" >/dev/null; then

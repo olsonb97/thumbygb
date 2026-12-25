@@ -12,46 +12,66 @@
 <header>
   <span class="logo" aria-hidden="true"><i></i></span>
   <h1>ThumbyGB</h1>
-  <div id="device" role="status">Finding device…</div>
 </header>
 <main>
-  <section class="game">
-    <div>
+  <section class="panel install" aria-labelledby="install-heading">
+    <h2 id="install-heading">Flash a game</h2>
+    <div class="game">
       <label for="game">Game</label>
-      <select id="game" disabled><option value="">Choose a game…</option></select>
+      <select id="game" disabled><option value="">Choose a game&hellip;</option></select>
+      <div class="file-picker">
+        <div class="file-detail">
+          <span class="field-label">Game file</span>
+          <span id="file" aria-live="polite">No file selected</span>
+        </div>
+        <button id="browse" aria-describedby="file file-problem" disabled>Choose file&hellip;</button>
+      </div>
+      <p id="file-problem" class="status error" aria-live="polite"></p>
     </div>
-    <div>
-      <h2>Game file</h2>
-      <button id="browse" disabled>Choose file…</button>
-      <span id="file" aria-live="polite">Select a game first.</span>
-    </div>
-  </section>
-  <section class="saves">
-    <h2>Save file</h2>
-    <button id="download" title="Save your Thumby progress to this computer" disabled>Download</button>
-    <button id="upload" title="Send a save file to your Thumby" disabled>Upload</button>
-  </section>
-  <div class="settings">
-    <section class="settings-card" aria-labelledby="firmware-heading">
-      <h2 id="firmware-heading">Firmware settings</h2>
-      <label class="sound"><input type="checkbox" id="sound" disabled>Enable sound</label>
-      <div class="grayscale">
-        <label for="grayscale">Grayscale</label>
-        <select id="grayscale">
-          <option value="dithered">Dithered</option>
-          <option value="temporal">Temporal (experimental)</option>
-        </select>
+
+    <section id="profile-settings" class="settings" aria-labelledby="profile-heading">
+      <h3 id="profile-heading">Profile settings</h3>
+      <div id="profile-fields"></div>
+    </section>
+
+    <section class="settings" aria-labelledby="firmware-heading">
+      <h3 id="firmware-heading">Firmware settings</h3>
+      <div class="firmware-fields">
+        <label class="sound"><input type="checkbox" id="sound" disabled>Enable sound</label>
+        <div class="grayscale">
+          <label for="grayscale">Grayscale effect</label>
+          <select id="grayscale" title="Temporal grayscale may flicker on some Thumby screens.">
+            <option value="dithered">Dithered</option>
+            <option value="temporal">Temporal</option>
+          </select>
+        </div>
       </div>
     </section>
-    <section id="profile-settings" class="settings-card" hidden></section>
-  </div>
-  <dl>
-    <div><dt>Start</dt><dd>Tap A + B</dd></div>
-    <div><dt>Select</dt><dd>Hold A + B</dd></div>
-    <div><dt>Save</dt><dd>In-game menu</dd></div>
-  </dl>
-  <div id="status" role="status"></div>
-  <button id="flash" disabled>Flash to Thumby</button>
+
+    <dl class="controls" aria-label="Game controls">
+      <div><dt>Start</dt><dd>Tap A + B</dd></div>
+      <div><dt>Select</dt><dd>Hold A + B</dd></div>
+      <div><dt>Save</dt><dd>In-game menu</dd></div>
+    </dl>
+    <div class="flash-actions">
+      <p id="status" class="status" role="status"></p>
+      <button id="flash" disabled>Flash to Thumby</button>
+    </div>
+  </section>
+
+  <aside class="panel device-panel" aria-labelledby="device-heading">
+    <h2 id="device-heading">Your Thumby</h2>
+    <p id="device" role="status">Finding device&hellip;</p>
+    <section class="saves" aria-labelledby="save-heading">
+      <h3 id="save-heading">Save file</h3>
+      <p id="save-state"></p>
+      <div class="save-actions">
+        <button id="download" title="Save your Thumby progress to this computer" disabled>Download</button>
+        <button id="upload" title="Send a save file to your Thumby" disabled>Upload</button>
+      </div>
+      <p id="save-status" class="status" role="status"></p>
+    </section>
+  </aside>
 </main>
 </body>
 </html>
