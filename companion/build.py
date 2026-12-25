@@ -28,8 +28,9 @@ TARGETS = {"windows/amd64": "Windows-x64", "linux/amd64": "Linux-x64",
 def licenses(target, output):
     goos, arch = target.split("/")
     env = dict(os.environ, GOOS=goos, GOARCH="arm64" if arch == "universal" else arch)
-    if goos == "windows":
-        env["CGO_ENABLED"] = "0"
+    # Match Wails even when listing arm64 dependencies on an Intel Mac.
+    # Go otherwise omits cgo-only imports during cross-compilation.
+    env["CGO_ENABLED"] = "0" if goos == "windows" else "1"
     modules = subprocess.check_output([
         "go", "list", "-deps", "-tags=desktop,production,webkit2_41",
         "-f", "{{with .Module}}{{if not .Main}}{{.Path}}|{{.Version}}|{{.Dir}}{{end}}{{end}}", "."
