@@ -34,7 +34,7 @@ func (l *link) raw(code string) (string, error) {
 	return strings.TrimSpace(data), nil
 }
 
-func (l *link) preserveStock(root string, report Progress, sleep func(time.Duration)) (string, error) {
+func (l *link) preserveStock(root, usbSerial string, report Progress, sleep func(time.Duration)) (string, error) {
 	if err := l.send("\r\x03\x03"); err != nil {
 		return "", err
 	}
@@ -62,6 +62,9 @@ func (l *link) preserveStock(root string, report Progress, sleep func(time.Durat
 	}
 	if _, err = hex.DecodeString(id); err != nil || len(id) != 16 {
 		return "", errors.New("could not identify a stock Thumby. Check thumby.cfg and restart the device")
+	}
+	if usbSerial != "" && !strings.EqualFold(usbSerial, id) {
+		return "", errors.New("stock Thumby identifier does not match the USB serial. No firmware written")
 	}
 	id = strings.ToUpper(id)
 	data := make([]byte, FlashSize)

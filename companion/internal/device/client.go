@@ -132,7 +132,7 @@ func (c *Client) transfer(b Board, t transfer, report Progress) error {
 		if t.recovery == "" {
 			return errors.New("missing recovery folder")
 		}
-		b.Serial, err = l.preserveStock(t.recovery, report, c.sleep)
+		b.Serial, err = l.preserveStock(t.recovery, b.USBSerial, report, c.sleep)
 	} else {
 		before, current, err = l.inspect(b, report)
 	}

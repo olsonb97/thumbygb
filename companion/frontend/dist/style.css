@@ -43,7 +43,7 @@ dt { text-transform: uppercase; font-size: 12px; font-weight: 700; letter-spacin
 dd { margin-top: 4px; }
 #status { font-size: 14px; line-height: 1.4; color: #355761; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
 #status:empty { display: none; }
-#status.error { color: #a52b20; }
+#file.invalid, #status.error { color: #a52b20; }
 #flash { background: var(--teal); border-color: var(--teal); color: white; height: 45px; }
 #flash:hover:enabled { background: #00554c; }
 @media(max-height: 575px), (max-width: 655px) {

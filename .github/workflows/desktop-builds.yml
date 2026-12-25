@@ -1,0 +1,113 @@
+name: Desktop builds
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  firmware:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    outputs:
+      sha256: ${{ steps.digest.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install the Pico SDK and Arm GNU Toolchain
+        shell: pwsh
+        run: |
+          $base = Join-Path $env:RUNNER_TEMP 'thumby-sdk'
+          New-Item -ItemType Directory -Path $base | Out-Null
+          git clone --quiet --branch 2.2.0 --depth 1 https://github.com/raspberrypi/pico-sdk.git "$base/pico-sdk"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          git -C "$base/pico-sdk" submodule update --init --depth 1 lib/tinyusb
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $stem = 'arm-gnu-toolchain-13.3.rel1-mingw-w64-i686-arm-none-eabi'
+          $archive = "$base/$stem.zip"
+          Invoke-WebRequest -Uri "https://armkeil.blob.core.windows.net/developer/Files/downloads/gnu/13.3.rel1/binrel/$stem.zip" -OutFile $archive
+          if ((Get-FileHash -LiteralPath $archive).Hash -ne 'E46FDA043C0CE83582BC8DB4B3EF85F77F4BEB7333344C2F4193C17E1167A095') {
+            throw 'Unexpected Arm GNU Toolchain archive'
+          }
+          Expand-Archive -LiteralPath $archive -DestinationPath $base
+          "PICO_SDK_PATH=$base/pico-sdk" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "$base/$stem/bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      - name: Build and hash the firmware
+        shell: pwsh
+        id: digest
+        run: |
+          cmake -S . -B build/firmware -G Ninja -DCMAKE_BUILD_TYPE=Release
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cmake --build build/firmware --parallel
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $digest = (Get-FileHash -LiteralPath build/firmware/ThumbyGB.bin).Hash.ToLowerInvariant()
+          "sha256=$digest" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+      - uses: actions/upload-artifact@v7
+        with:
+          name: firmware-build-input
+          path: build/firmware/ThumbyGB.bin
+          retention-days: 1
+          if-no-files-found: error
+
+  package:
+    needs: firmware
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2025
+            package: Windows-x64
+          - runner: ubuntu-24.04
+            package: Linux-x64
+          - runner: macos-26-intel
+            package: macOS-Universal
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.x'
+          cache: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev xvfb xdotool dbus-x11
+      - uses: actions/download-artifact@v8
+        with:
+          name: firmware-build-input
+          path: companion/build/firmware-input
+      - name: Build and test
+        env:
+          FIRMWARE_SHA256: ${{ needs.firmware.outputs.sha256 }}
+        working-directory: companion
+        shell: bash
+        run: |
+          set -euo pipefail
+          go install "github.com/wailsapp/wails/v2/cmd/wails@$(go list -m -f '{{.Version}}' github.com/wailsapp/wails/v2)"
+          python build.py --firmware build/firmware-input/ThumbyGB.bin --firmware-sha256 "$FIRMWARE_SHA256"
+          go mod verify
+          go test -tags webkit2_41 ./...
+          go vet -tags webkit2_41 ./...
+      - name: Check the native Linux window and file picker
+        if: runner.os == 'Linux'
+        working-directory: companion
+        run: timeout 90 dbus-run-session -- xvfb-run -a bash compat/smoke-linux.sh
+      - name: Read the package version
+        id: package
+        shell: bash
+        run: |
+          version="$(python -c 'import json; print(json.load(open("companion/wails.json"))["info"]["productVersion"])')"
+          echo "file=ThumbyGB-$version-${{ matrix.package }}.zip" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v7
+        with:
+          path: build/packages/${{ steps.package.outputs.file }}
+          archive: false
+          if-no-files-found: error

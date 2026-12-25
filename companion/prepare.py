@@ -1,38 +1,23 @@
-"""Reproduce the exact firmware payload of the published Windows companion."""
+"""Prepare the local firmware and icons for the desktop companion."""
 import hashlib
-from io import BytesIO
 from pathlib import Path
 import shutil
 import struct
 import sys
-import urllib.request
-import zipfile
 
 BASE = Path(__file__).resolve().parent
-URL = "https://github.com/olsonb97/thumbygb/releases/download/v0.1.0/ThumbyGB-Windows.zip"
-ZIP_HASH = "9f8f7e01da24379c3f2c9b84ee4202b92e37f5d603007b8596b2f22f7fe5cad7"
-FIRMWARE_HASH = "41ca83dcece309de085285a3207c29f45dfb7b9aa67b1cdde9b24b81bba71558"
+FIRMWARE_PATH = BASE.parent / "build" / "firmware" / "ThumbyGB.bin"
 
 
-def prepare(archive=None):
-    target = BASE / "firmware.bin"
-    if archive or not target.exists() or hashlib.sha256(target.read_bytes()).hexdigest() != FIRMWARE_HASH:
-        if archive:
-            data = Path(archive).read_bytes()
-        else:
-            with urllib.request.urlopen(URL, timeout=60) as response:
-                data = response.read()
-        if hashlib.sha256(data).hexdigest() != ZIP_HASH:
-            raise SystemExit("Unexpected v0.1.0 archive. Refusing to build.")
-        # Fixed .NET manifest resource offset, valid only for the pinned archive.
-        # Nothing from the archive is executed or unpacked to the filesystem.
-        with zipfile.ZipFile(BytesIO(data)) as release:
-            exe = release.read("ThumbyGB.exe")
-        firmware = exe[46028:46028 + 145848]
-        if hashlib.sha256(firmware).hexdigest() != FIRMWARE_HASH:
-            raise SystemExit("Firmware resource mismatch.")
-        target.write_bytes(firmware)
-    print("Verified firmware.bin", FIRMWARE_HASH)
+def prepare(firmware_path=FIRMWARE_PATH, expected_sha256=None):
+    firmware = Path(firmware_path).read_bytes()
+    if not 256 < len(firmware) < 0x70000:
+        raise SystemExit("The RP2040 firmware must fit before the cartridge metadata.")
+    digest = hashlib.sha256(firmware).hexdigest()
+    if expected_sha256 is not None and digest != expected_sha256.lower():
+        raise SystemExit("The supplied firmware does not match its expected SHA-256.")
+    (BASE / "firmware.bin").write_bytes(firmware)
+    print("Prepared firmware.bin", digest)
 
     # Reuse the original Windows icon, including its embedded 256px PNG.
     icon = BASE.parent / "client" / "ThumbyGB.ico"
@@ -44,7 +29,7 @@ def prepare(archive=None):
         width, height, size, start = struct.unpack_from("<BB6xII", ico, 6 + 16 * index)
         if width == height == 0 and ico[start:start+4] == b"\x89PNG":
             (build / "appicon.png").write_bytes(ico[start:start+size])
-            return
+            return firmware
     raise SystemExit("Missing 256px PNG in the companion icon.")
 
 

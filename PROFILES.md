@@ -57,7 +57,7 @@ The tool compares every OLED update with a second run that renders all scanlines
 1. Move the finished renderer into `profiles/<game>/`. Select its source files and include directory in [CMakeLists.txt](CMakeLists.txt). Build each profile separately and retain size optimization for the renderer.
 2. Set `PROFILE_ROM_CRC` and `THGB_ROM_BYTES` for the exact ROM. Verify the emulator supports its mapper and RAM banking. Keep the game-specific rules outside [machine.c](core/machine.c).
 3. Identify the final save write and distinguish scratch memory from persistent data. Update `profile_write`, `profile_valid` and the corresponding desktop validator. Confirm that an interrupted write leaves the previous slot readable.
-4. Add a [desktop profile](companion/internal/device/image.go) with its SHA-256, CRC32, length, language, default save filename and validator. The cross-platform build currently pins one firmware image in [prepare.py](companion/prepare.py). A second game needs a separate verified firmware resource and a profile-specific selection in the packager. Keep the original compatibility fixtures for Yellow.
+4. Add a [desktop profile](companion/internal/device/image.go) with its SHA-256, CRC32, length, language, default save filename and validator. The companion currently embeds one firmware image built from this checkout. A second game needs a separate firmware resource and profile-specific selection in the packager. Keep the original compatibility fixtures for Yellow.
 5. Verify both game-switch directions with disposable data. Check button chords, save round trips, same-game updates, restart verification, timing, SRAM use and readability on a physical Thumby before listing support.
 
 | Flash offset | Contents |

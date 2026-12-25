@@ -135,6 +135,10 @@ func TestSaveDialogsWithoutROM(t *testing.T) {
 	if _, err := a.Download(rev); err == nil {
 		t.Fatal("would overwrite ROM")
 	}
+	d.save = filepath.Join(d.dir, "recovery.UF2")
+	if _, err := a.Download(rev); err == nil || c.download != filepath.Join(d.dir, "save.sav") {
+		t.Fatal("would create a save with a firmware extension")
+	}
 	d.open = filepath.Join(d.dir, "save.sav")
 	save := make([]byte, device.SaveSize)
 	save[0x2598] = 80
@@ -167,8 +171,13 @@ func TestROMAndConfirmation(t *testing.T) {
 	if err := os.WriteFile(d.open, make([]byte, device.Profiles[0].Size), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := a.Choose(0, false); err == nil || a.game != nil {
-		t.Fatal("wrong digest accepted")
+	a.game, a.path = device.Profiles[0], "previous.gb"
+	choice, err := a.Choose(0, true)
+	if err != nil || choice.Name != "wrong.gb" || choice.Problem == "" || a.game != nil || a.path != "" {
+		t.Fatal("invalid ROM must show its filename and clear the previous selection", choice, err)
+	}
+	if _, err := a.Flash(state.Revision, 10, false); err == nil || c.image != nil {
+		t.Fatal("rejected ROM enabled flashing")
 	}
 	// A private test profile never enters the production list.
 	game := *device.Profiles[0]

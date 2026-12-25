@@ -1,10 +1,11 @@
 interface Game { Label: string; Sound: boolean }
+interface FileChoice { Name: string; Problem: string }
 interface DeviceState { Device: string; Connected: boolean; Ready: boolean; CanDownload: boolean; Revision: number }
 interface Window {
   go: { main: { App: {
     Games(): Promise<Game[]>
     Poll(): Promise<DeviceState>
-    Choose(index: number, browse: boolean): Promise<string>
+    Choose(index: number, browse: boolean): Promise<FileChoice>
     Flash(revision: number, zoom: number, sound: boolean): Promise<string>
     Download(revision: number): Promise<string>
     Upload(revision: number): Promise<string>
@@ -27,7 +28,7 @@ let games: Game[] = []
 let deviceState: DeviceState | undefined
 let busy = false
 let discovery: Promise<void> | undefined
-let file = ""
+let file: FileChoice | undefined
 
 function update() {
   const game = games[picker.selectedIndex - 1]
@@ -37,10 +38,14 @@ function update() {
   zoom.disabled = busy
   download.disabled = busy || !deviceState?.CanDownload
   upload.disabled = busy || !deviceState?.Ready
-  flash.disabled = busy || !file || !game || !deviceState?.Connected
-  fileLabel.textContent = file ? "✓  " + file : game ? "Choose a .gb or .gbc file." : "Select a game first."
-  fileLabel.title = file
-  fileLabel.classList.toggle("valid", !!file)
+  const valid = !!file?.Name && !file.Problem
+  flash.disabled = busy || !valid || !game || !deviceState?.Connected
+  fileLabel.textContent = file?.Name
+    ? (valid ? "✓  " : "✕  ") + file.Name
+    : game ? "Choose a .gb or .gbc file." : "Select a game first."
+  fileLabel.title = file?.Problem ? file.Name + "\n" + file.Problem : file?.Name ?? ""
+  fileLabel.classList.toggle("valid", valid)
+  fileLabel.classList.toggle("invalid", !!file?.Problem)
 }
 
 function message(text: string, error = false) {
@@ -90,11 +95,12 @@ async function perform(action: (revision: number) => Promise<string>) {
 }
 
 function choose(rebrowse: boolean) {
-  file = ""
+  if (!rebrowse) file = undefined
   const index = picker.selectedIndex - 1
   if (index < 0) { update(); message(""); return }
   void perform(async () => {
-    file = await window.go.main.App.Choose(index, rebrowse)
+    const choice = await window.go.main.App.Choose(index, rebrowse)
+    if (choice.Name) file = choice
     return ""
   })
 }

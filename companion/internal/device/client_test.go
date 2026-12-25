@@ -27,7 +27,8 @@ type simulator struct {
 }
 
 func newBoard(t *testing.T, stock bool) *simulator {
-	s := &simulator{t: t, ep: endpoint{"port1", "usb1", stock}, id: "0123456789ABCDEF",
+	const id = "0123456789ABCDEF"
+	s := &simulator{t: t, ep: endpoint{"port1", id, stock}, id: id,
 		path: filepath.Join(t.TempDir(), "THUMBY.UF2"), flash: bytes.Repeat([]byte{0xab}, FlashSize)}
 	if err := os.WriteFile(filepath.Join(filepath.Dir(s.path), "INFO_UF2.TXT"), []byte("UF2 Bootloader\r\nBoard-ID: RPI-RP2\r\n"), 0600); err != nil {
 		t.Fatal(err)
@@ -307,6 +308,14 @@ func TestInstallAndSaves(t *testing.T) {
 }
 
 func TestAbortBeforeWriting(t *testing.T) {
+	t.Run("stock USB serial mismatch", func(t *testing.T) {
+		s := newBoard(t, true)
+		s.ep.USBSerial = "FEDCBA9876543210"
+		err := s.client.Flash(s.find(), testImage(1), t.TempDir(), ignore)
+		if err == nil || !strings.Contains(err.Error(), "does not match the USB serial") || s.pages != 0 || s.writes != 0 || s.boot {
+			t.Fatal("unexpected stock identity was accepted", err)
+		}
+	})
 	for _, fault := range []string{"unstable", "checksum", "timeout", "malformed", "changed", "late dirty", "busy", "saving", "serial", "duplicate", "existing drive"} {
 		t.Run(fault, func(t *testing.T) {
 			s := newBoard(t, fault == "unstable")

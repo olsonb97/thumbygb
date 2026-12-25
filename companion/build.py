@@ -1,4 +1,4 @@
-"""Build one desktop package and verify the embedded v0.1.0 firmware."""
+"""Build and verify the firmware and companion package from this checkout."""
 import argparse
 import hashlib
 import json
@@ -11,7 +11,7 @@ import subprocess
 import tempfile
 import zipfile
 
-from prepare import BASE, FIRMWARE_HASH, prepare
+from prepare import BASE, FIRMWARE_PATH, prepare
 
 os.chdir(BASE)
 PROJECT = json.loads(Path("wails.json").read_text(encoding="utf-8"))
@@ -21,9 +21,25 @@ if (not re.fullmatch(r"(0|[1-9][0-9]{0,4})(\.(0|[1-9][0-9]{0,4})){2}", VERSION)
     raise SystemExit("Expected major.minor.patch with three Windows-compatible integers in wails.json")
 NAME = PROJECT["name"]
 STEM = f"{NAME}-{VERSION}"
-MACOS_MIN = "13.0"  # Match the Go toolchain deployment target.
+MACOS_MIN = "13.1"  # macOS 13.0 had an RP2040 UF2 copy bug.
 TARGETS = {"windows/amd64": "Windows-x64", "linux/amd64": "Linux-x64",
            "darwin/universal": "macOS-Universal"}
+
+
+def copy_docs(stage):
+    repo = BASE.parent
+    for name in ("LICENSE", "NOTICES.txt"):
+        shutil.copy2(repo / name, stage)
+    readme = (repo / "README.md").read_text(encoding="utf-8")
+    guide = readme.split("\n## Build the companion\n", 1)[0]
+    guide = guide.replace(" · [Add a game](PROFILES.md)", "")
+    guide = guide.replace("[Pokémon Yellow](profiles/yellow/)", "Pokémon Yellow")
+    (stage / "README.md").write_text(guide.rstrip() + "\n", encoding="utf-8")
+    # Copy only the screenshots referenced by the guide.
+    for name in sorted(set(re.findall(r"docs/screens/[\w-]+\.png", guide))):
+        screenshot = stage / name
+        screenshot.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(repo / name, screenshot)
 
 
 def licenses(target, output):
@@ -49,8 +65,16 @@ def licenses(target, output):
     output.write_text("\n\n".join(parts), encoding="utf-8")
 
 
-def build(target, archive):
-    prepare(archive)
+def build(target, firmware_path=None, expected_sha256=None):
+    if firmware_path is None:
+        if not os.environ.get("PICO_SDK_PATH"):
+            raise SystemExit("Set PICO_SDK_PATH to the Pico SDK checkout before building.")
+        subprocess.run([
+            "cmake", "-S", BASE.parent, "-B", FIRMWARE_PATH.parent, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release"
+        ], check=True)
+        subprocess.run(["cmake", "--build", FIRMWARE_PATH.parent, "--parallel"], check=True)
+        firmware_path = FIRMWARE_PATH
+    firmware = prepare(firmware_path, expected_sha256)
     windows, mac = target.startswith("windows/"), target.startswith("darwin/")
     executable = STEM + (".exe" if windows else "")
     args = ["wails", "build", "-platform", target, "-o", executable, "-trimpath",
@@ -59,11 +83,11 @@ def build(target, archive):
         args.extend(["-tags", "webkit2_41"])
     env = os.environ.copy()
     if mac:
+        env["MACOSX_DEPLOYMENT_TARGET"] = MACOS_MIN
         for key in ("CGO_CFLAGS", "CGO_LDFLAGS"):
             env[key] = (env.get(key, "") + " -mmacosx-version-min=" + MACOS_MIN).strip()
     subprocess.run(args, env=env, check=True)
-    firmware = Path("firmware.bin").read_bytes()
-    if hashlib.sha256(firmware).hexdigest() != FIRMWARE_HASH:
+    if Path("firmware.bin").read_bytes() != firmware:
         raise SystemExit("Firmware changed during compilation")
     folder = Path("build/bin")
     built = folder / executable
@@ -86,10 +110,10 @@ def build(target, archive):
                 binary = Path(temp) / arch
                 subprocess.run(["lipo", built, "-thin", arch, "-output", binary], check=True)
                 if firmware not in binary.read_bytes():
-                    raise SystemExit(f"Missing original firmware in {arch}")
-                print(f"Verified original firmware in {arch}")
+                    raise SystemExit(f"Missing built firmware in {arch}")
+                print(f"Verified firmware in {arch}")
     elif firmware not in built.read_bytes():
-        raise SystemExit("Built companion does not contain the original firmware")
+        raise SystemExit("Built companion does not contain the firmware built from this checkout")
     out = Path("../build/packages").resolve()
     out.mkdir(parents=True, exist_ok=True)
     dest = out / f"{STEM}-{TARGETS[target]}.zip"
@@ -104,8 +128,7 @@ def build(target, archive):
         else:
             shutil.copy2(built, stage / executable)
             entry = executable
-        for doc in ("LICENSE", "NOTICES.txt", "README.md"):
-            shutil.copy2(BASE.parent / doc, stage)
+        copy_docs(stage)
         licenses(target, stage / "DEPENDENCIES.txt")
         with zipfile.ZipFile(archive_path, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as pack:
             for f in sorted(stage.rglob("*")):
@@ -129,6 +152,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--target", choices=TARGETS,
                         default="darwin/universal" if host == "darwin" else host+"/amd64")
-    parser.add_argument("--archive", help="Local copy of the v0.1.0 Windows zip")
+    parser.add_argument("--firmware", type=Path, help="Use a firmware binary already built from this checkout")
+    parser.add_argument("--firmware-sha256", help="Expected SHA-256 for a supplied firmware binary")
     args = parser.parse_args()
-    build(args.target, args.archive)
+    if (args.firmware is None) != (args.firmware_sha256 is None):
+        parser.error("--firmware and --firmware-sha256 must be used together")
+    build(args.target, args.firmware, args.firmware_sha256)

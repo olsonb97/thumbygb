@@ -140,13 +140,18 @@ func (a *App) Poll() (State, error) {
 	return state, nil
 }
 
-func (a *App) Choose(index int, browse bool) (string, error) {
+type FileChoice struct {
+	Name    string
+	Problem string
+}
+
+func (a *App) Choose(index int, browse bool) (FileChoice, error) {
 	if !a.begin(false) {
-		return "", errBusy
+		return FileChoice{}, errBusy
 	}
 	defer a.end()
 	if index < 0 || index >= len(device.Profiles) {
-		return "", errors.New("choose a game first")
+		return FileChoice{}, errors.New("choose a game first")
 	}
 	game := device.Profiles[index]
 	if !browse || game != a.game {
@@ -157,21 +162,23 @@ func (a *App) Choose(index int, browse bool) (string, error) {
 		Filters: []wr.FileFilter{{DisplayName: "Game Boy files", Pattern: "*.gb;*.gbc;*.GB;*.GBC"}},
 	})
 	if err != nil {
-		return "", err
+		return FileChoice{}, err
 	}
 	if path == "" {
 		if a.game == nil {
-			return "", nil
+			return FileChoice{}, nil
 		}
 		path = a.path
 	}
+	choice := FileChoice{Name: filepath.Base(path)}
 	if _, err = game.ReadROM(path); err != nil {
 		a.game, a.path = nil, ""
-		return "", err
+		choice.Problem = err.Error()
+		return choice, nil
 	}
 	a.game = game
 	a.path = path
-	return filepath.Base(path), nil
+	return choice, nil
 }
 
 func (a *App) confirm(title, msg string) (bool, error) {
@@ -244,7 +251,15 @@ func (a *App) progress(last *string) device.Progress {
 	return func(s string) { *last = s; a.ui.emit(a.ctx, "progress", s) }
 }
 
-var saves = []wr.FileFilter{{DisplayName: "Game Boy save", Pattern: "*.sav;*.SAV"}, {DisplayName: "All files", Pattern: "*"}}
+var saveFileFilter = wr.FileFilter{DisplayName: "Game Boy save", Pattern: "*.sav;*.SAV"}
+
+func uploadFilters() []wr.FileFilter {
+	// Wails passes filters to UTType on macOS. A wildcard is not an extension.
+	if runtime.GOOS == "darwin" {
+		return nil
+	}
+	return []wr.FileFilter{saveFileFilter, {DisplayName: "All files", Pattern: "*"}}
+}
 
 func (a *App) Download(revision int) (string, error) {
 	if !a.begin(false) {
@@ -258,21 +273,24 @@ func (a *App) Download(revision int) (string, error) {
 		return "", errors.New("no save available")
 	}
 	b := *a.board
-	path, err := a.ui.save(a.ctx, wr.SaveDialogOptions{Title: "Download save", DefaultFilename: b.Game.SaveName, Filters: saves, CanCreateDirectories: true})
+	path, err := a.ui.save(a.ctx, wr.SaveDialogOptions{Title: "Download save", DefaultFilename: b.Game.SaveName, Filters: []wr.FileFilter{saveFileFilter}, CanCreateDirectories: true})
 	if err != nil || path == "" {
 		return "", err
 	}
-	if filepath.Ext(path) == "" {
+	name := filepath.Base(path)
+	if runtime.GOOS == "windows" && name != strings.TrimRight(name, " .") {
+		return "", errors.New("choose a filename without trailing spaces or dots")
+	}
+	switch strings.ToLower(filepath.Ext(name)) {
+	case "":
 		path += ".sav"
+	case ".gb", ".gbc", ".rom", ".bin", ".uf2", ".exe":
+		return "", errors.New("choose a save filename. Game, firmware and application files cannot be replaced")
 	}
 	info, err := os.Lstat(path)
 	if err == nil {
 		if !info.Mode().IsRegular() {
 			return "", errors.New("choose a regular save file")
-		}
-		switch strings.ToLower(filepath.Ext(path)) {
-		case ".gb", ".gbc", ".bin", ".uf2":
-			return "", errors.New("choose a save filename. Game and firmware files cannot be replaced")
 		}
 		ok, e := a.confirm("Replace file", "Replace "+path+" with the save from the Thumby?")
 		if e != nil || !ok {
@@ -300,7 +318,7 @@ func (a *App) Upload(revision int) (string, error) {
 		return "", errors.New("device not ready")
 	}
 	b := *a.board
-	path, err := a.ui.open(a.ctx, wr.OpenDialogOptions{Title: "Upload save for " + b.Game.Title, Filters: saves})
+	path, err := a.ui.open(a.ctx, wr.OpenDialogOptions{Title: "Upload save for " + b.Game.Title, Filters: uploadFilters()})
 	if err != nil || path == "" {
 		return "", err
 	}

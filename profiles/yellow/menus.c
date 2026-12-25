@@ -183,10 +183,22 @@ void yellow_dialog(int cy, int cx, int line, bool alt) {
     if (alt) {
         char s[24];
         int width = cy < 12 ? 18 : cx - 2;
+        bool daycare_payment = W(0xd35d) == 0x48 && T(11, 0) == 121 && yellow_word(13, 0, "MONEY");
+        if (daycare_payment) {
+            unsigned money = 0;
+            for (unsigned a = 0xd346; a <= 0xd348; a++) {
+                unsigned digits = W(a);
+                money = money * 100 + (digits >> 4) * 10 + (digits & 15);
+            }
+            snprintf(s, sizeof s, "$%u", money);
+            text(0, 0, "CASH", 1, 0);
+            righttext(0, s, 1, 0);
+            rect(0, 6, 72, 1, 0);
+        }
         yellow_field(s, 1, line, width);
-        text(0, 3, s, 1, 0);
+        text(0, daycare_payment ? 9 : 3, s, 1, 0);
         yellow_field(s, 1, line + 2, width);
-        text(0, 13, s, 1, 0);
+        text(0, daycare_payment ? 17 : 13, s, 1, 0);
         rect(0, 23, 72, 1, 0);
         bool yes = yellow_word(cx + 1, cy, "YES");
         if ((!yes && cy < 16 && yellow_word(cx + 1, cy + 2, "YES")) ||
