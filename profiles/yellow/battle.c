@@ -56,20 +56,30 @@ bool yellow_battle_motion(void) {
     return false;
 }
 
-static bool battle_white(int a, int b, int c, int d, int x, int y) {
+static int battle_ink(int a, int b, int c, int d) {
     static const uint8_t ink[] = {0, 4, 11, 16};
-    static const uint8_t thresholds[4][4] = {
-        {0, 8, 2, 10}, {12, 4, 14, 6},
-        {3, 11, 1, 9}, {15, 7, 13, 5},
-    };
-    // Compare the source cell's average ink coverage with a fixed pattern.
-    // White and black stay solid. The two grays get different dot densities.
     int coverage = ink[a] + ink[b] + ink[c] + ink[d];
     // Keep thin black contours where they meet pure white.
     int black = (a == 3) + (b == 3) + (c == 3) + (d == 3);
     if (black >= 2 || (black && (!a || !b || !c || !d)))
-        return false;
-    return coverage <= 4 * thresholds[y & 3][x & 3];
+        return 64;
+    return coverage;
+}
+
+static void battle_pixel(int x, int y, int ink, bool invert) {
+    static const uint8_t thresholds[4][4] = {
+        {0, 8, 2, 10}, {12, 4, 14, 6},
+        {3, 11, 1, 9}, {15, 7, 13, 5},
+    };
+    px(x, y, (ink <= 4 * thresholds[y & 3][x & 3]) ^ invert);
+    unsigned brightness = 3 - (ink * 3 + 32) / 64;
+    if (invert)
+        brightness = 3 - brightness;
+    unsigned idx = x + WIDTH * (y >> 3), mask = 1u << (y & 7);
+    for (unsigned phase = 0; phase < 3; phase++) {
+        uint8_t *pixel = &g.battle_planes[phase][idx];
+        *pixel = brightness > phase ? *pixel | mask : *pixel & ~mask;
+    }
 }
 
 void yellow_battle_action(void) {
@@ -117,18 +127,18 @@ void yellow_battle_action(void) {
             int mask = invert ? 3 : 0;
             int p = (a[x] & 3) ^ mask, q = (a[right] & 3) ^ mask;
             int r = (b[x] & 3) ^ mask, s = (b[right] & 3) ^ mask;
-            int white = battle_white(p, q, r, s, i, j);
+            int ink = battle_ink(p, q, r, s);
             // Keep narrow effect sprites visible through the compressed lane.
             if (hide_hud)
-                white = 1;
+                ink = 0;
             if (lane >= 0 && lane < lane_width) {
                 for (int col = x; col <= right; col++) {
                     if ((!(a[col] & 32) && (((a[col] & 3) ^ mask) >= 2)) ||
                         (!(b[col] & 32) && (((b[col] & 3) ^ mask) >= 2)))
-                        white = 0;
+                        ink = 64;
                 }
             }
-            px(i, j, white ^ invert);
+            battle_pixel(i, j, ink, invert);
         }
     }
 }

@@ -1,7 +1,8 @@
 #include "pico/stdlib.h"
 #include "pico/bootrom.h"
 #include "pico/unique_id.h"
-#include "hardware/spi.h"
+#include "display.h"
+#include "pico/multicore.h"
 #include "hardware/flash.h"
 #include "hardware/sync.h"
 #include <stdio.h>
@@ -27,18 +28,7 @@ static unsigned keys(void) {
     return k;
 }
 
-static void spiout(int dc, const uint8_t *s, size_t n) {
-    gpio_put(17, dc);
-    gpio_put(16, 0);
-    spi_write_blocking(spi0, s, n);
-    gpio_put(16, 1);
-}
-
-static void show(void) {
-    uint8_t addr[] = {0x21, 28, 99, 0x22, 0, 4};
-    spiout(0, addr, sizeof addr);
-    spiout(1, g.lcd, sizeof g.lcd);
-}
+static bool temporal = true;
 
 static void hardware(void) {
     for (int i = 0; i < 8; i++)
@@ -46,25 +36,9 @@ static void hardware(void) {
             gpio_init(pins[i]);
             gpio_pull_up(pins[i]);
         }
-    spi_init(spi0, 10000000);
-    gpio_set_function(18, GPIO_FUNC_SPI);
-    gpio_set_function(19, GPIO_FUNC_SPI);
-    int out[] = {16, 17, 20, 28};
-    for (int i = 0; i < 4; i++) {
-        gpio_init(out[i]);
-        gpio_set_dir(out[i], GPIO_OUT);
-    }
-    gpio_put(16, 1);
-    gpio_put(20, 1);
-    sleep_ms(3);
-    gpio_put(20, 0);
-    sleep_ms(15);
-    gpio_put(20, 1);
-    sleep_ms(15);
-    uint8_t init[] = {0xae, 0x20, 0,    0x40, 0xa1, 0xa8, 39,   0xc8, 0xd3, 0,    0xda, 0x12, 0xd5, 0x80,
-                      0xd9, 0xf1, 0xdb, 0x20, 0x81, 0x60, 0xa4, 0xa6, 0x8d, 0x14, 0xad, 0x30, 0xaf};
-    spiout(0, init, sizeof init);
-    show();
+    gpio_init(28);
+    gpio_set_dir(28, GPIO_OUT);
+    display_init();
     pico_get_unique_board_id_string(serial, sizeof serial);
 }
 
@@ -78,17 +52,21 @@ static bool store_save(void) {
     h[4] = crc32(h, 16);
     playback_silence();
     card("SAVING", "KEEP POWER ON");
-    show();
+    display_show(g.lcd, NULL);
+    multicore_lockout_start_blocking();
     uint32_t irq = save_and_disable_interrupts();
     flash_range_erase(SLOT(n), 4096 + SAVE_SIZE);
     flash_range_program(SLOT(n) + 4096, g.save, SAVE_SIZE);
     restore_interrupts(irq);
-    if (crc32(PAGE(n) + 4096, SAVE_SIZE) != h[3])
+    if (crc32(PAGE(n) + 4096, SAVE_SIZE) != h[3]) {
+        multicore_lockout_end_blocking();
         return false;
+    }
     irq = save_and_disable_interrupts();
     // Commit the header only after verifying the payload.
     flash_range_program(SLOT(n), (const uint8_t *)h, sizeof h);
     restore_interrupts(irq);
+    multicore_lockout_end_blocking();
     if (generation(n) != seq + 1)
         return false;
     seq++;
@@ -101,7 +79,7 @@ static void fail(const char *msg) {
     halted = true;
     playback_silence();
     card("THUMBY GB", msg);
-    show();
+    display_show(g.lcd, NULL);
 }
 
 static void usb(void) {
@@ -153,13 +131,56 @@ static void usb(void) {
     }
 }
 
+static void grayscale_demo(void) {
+    unsigned previous = 0;
+    while (true) {
+        memset(g.lcd, 0, sizeof g.lcd);
+        text(2, 2, temporal ? "TEMPORAL GRAY" : "DITHERED GRAY", 1, 1);
+        text(2, 32, "A TOGGLE B PLAY", 1, 1);
+        for (int x = 0; x < WIDTH; x++) {
+            unsigned brightness = x / (WIDTH / 4);
+            for (int y = 14; y < 26; y++)
+                px(x, y, ((x + 2 * y) & 3) < brightness + (brightness == 3));
+        }
+        for (unsigned phase = 0; phase < 3; phase++) {
+            memcpy(g.battle_planes[phase], g.lcd, sizeof g.lcd);
+            for (int x = 0; x < WIDTH; x++) {
+                uint8_t fill = x / (WIDTH / 4) > phase ? 0xff : 0;
+                g.battle_planes[phase][1 * WIDTH + x] |= fill & 0xc0;
+                g.battle_planes[phase][2 * WIDTH + x] = fill;
+                g.battle_planes[phase][3 * WIDTH + x] = fill & 0x03;
+                if (!fill)
+                    g.battle_planes[phase][1 * WIDTH + x] &= 0x3f;
+            }
+        }
+        display_show(g.lcd, temporal ? &g.battle_planes[0][0] : NULL);
+        unsigned pressed;
+        do {
+            if (stdio_usb_connected())
+                usb();
+            sleep_ms(10);
+            pressed = keys();
+            if ((pressed & ~previous) & BTN_B) {
+                while (keys() & (BTN_A | BTN_B))
+                    sleep_ms(10);
+                return;
+            }
+            if ((pressed & ~previous) & BTN_A)
+                break;
+            previous = pressed;
+        } while (true);
+        previous = pressed;
+        temporal = !temporal;
+    }
+}
+
 int main(void) {
     stdio_init_all();
     hardware();
     if ((keys() & (LEFT | BTN_B)) == (LEFT | BTN_B))
         reset_usb_boot(0, 0);
     card("THUMBY GB", "CHECKING GAME");
-    show();
+    display_show(g.lcd, NULL);
     if (memcmp(META, "THGB1001", 8) || META[2] != PROFILE_ROM_CRC || META[3] != ROM_SIZE ||
         META[5] != crc32(META, 20) || crc32(CART, ROM_SIZE) != PROFILE_ROM_CRC)
         fail("CHECK ROM");
@@ -172,8 +193,10 @@ int main(void) {
     if (!halted && active < 0 &&
         (*(const uint32_t *)PAGE(0) != 0xffffffffu || *(const uint32_t *)PAGE(1) != 0xffffffffu))
         fail("SAVE RECOVERY");
-    if (!halted)
+    if (!halted) {
+        grayscale_demo();
         playback_start(opts);
+    }
     const uint8_t *save = active >= 0 ? PAGE(active) + 4096 : NULL;
     if (!halted && machine_init(CART, save, opts))
         fail("UNSUPPORTED ROM");
@@ -195,7 +218,7 @@ int main(void) {
         }
         playback_frame();
         if (g.ready)
-            show();
+            display_show(g.lcd, temporal && g.view == VIEW_BATTLE ? &g.battle_planes[0][0] : NULL);
         if (g.dirty && g.frames - g.stamp >= 3 && valid_save(g.save)) {
             if (!store_save()) {
                 fail("SAVE ERROR");

@@ -21,13 +21,14 @@ add_executable(ThumbyGB
     core/machine.c
     core/pixels.c
     device/main.c
+    device/display.c
     device/playback.c
     vendor/minigb_apu.c
     ${YELLOW_SOURCES}
 )
 target_include_directories(ThumbyGB PRIVATE core device profiles/yellow vendor)
 target_link_libraries(ThumbyGB PRIVATE
-    pico_stdlib pico_unique_id hardware_dma hardware_flash hardware_pwm hardware_spi hardware_sync
+    pico_stdlib pico_multicore pico_unique_id hardware_dma hardware_flash hardware_pwm hardware_spi hardware_sync
 )
 target_compile_definitions(ThumbyGB PRIVATE
     ENABLE_SOUND=1
