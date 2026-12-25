@@ -2,11 +2,13 @@ package device
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"hash/crc32"
 	"io"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -46,7 +48,7 @@ func endpoints() ([]endpoint, error) {
 func openPort(name string) (port, error) {
 	p, err := serial.Open(name, &serial.Mode{BaudRate: 115200, DataBits: 8, InitialStatusBits: &serial.ModemOutputBits{DTR: true}})
 	if err != nil {
-		return nil, fmt.Errorf("Cannot open %s. Check permissions and close other serial apps. %w", name, err)
+		return nil, fmt.Errorf("cannot open %s. Check permissions and close other serial apps. %w", name, err)
 	}
 	if err = p.SetReadTimeout(3 * time.Second); err == nil {
 		err = p.ResetInputBuffer()
@@ -55,37 +57,101 @@ func openPort(name string) (port, error) {
 		p.Close()
 		return nil, err
 	}
-	return p, nil
+	return &timedPort{serialPort: p, timeout: 2500 * time.Millisecond}, nil
+}
+
+type serialPort interface {
+	port
+	ResetOutputBuffer() error
+}
+
+// go-serial's read timeout leaves writes unbounded. If a driver stops
+// accepting commands, quarantine that handle until the write returns.
+// In particular, never close/reuse a Windows handle during overlapped I/O.
+type timedPort struct {
+	serialPort
+	timeout time.Duration
+	expired bool
+}
+
+func (p *timedPort) Write(data []byte) (int, error) {
+	if p.expired {
+		return 0, os.ErrClosed
+	}
+	type result struct {
+		n   int
+		err error
+	}
+	done := make(chan result, 1)
+	// Keep the driver's buffer independent of the caller on a timeout.
+	b := bytes.Clone(data)
+	go func() {
+		n, err := p.serialPort.Write(b)
+		done <- result{n, err}
+	}()
+	timer := time.NewTimer(p.timeout)
+	defer timer.Stop()
+	select {
+	case r := <-done:
+		return r.n, r.err
+	case <-timer.C:
+		p.expired = true
+		go func() {
+			_ = p.serialPort.ResetOutputBuffer()
+			<-done
+			_ = p.serialPort.Close()
+		}()
+		return 0, fmt.Errorf("writing USB command: %w", os.ErrDeadlineExceeded)
+	}
+}
+
+func (p *timedPort) Close() error {
+	if p.expired {
+		return nil
+	}
+	return p.serialPort.Close()
 }
 
 // go-serial reports a read timeout as (0, nil). Convert it before buffering.
-type timedReader struct{ io.Reader }
+type timedReader struct {
+	io.Reader
+	deadline time.Time
+}
 
-func (r timedReader) Read(p []byte) (int, error) {
+func (r *timedReader) Read(p []byte) (int, error) {
+	if !r.deadline.IsZero() && time.Now().After(r.deadline) {
+		return 0, os.ErrDeadlineExceeded
+	}
 	n, err := r.Reader.Read(p)
 	if n == 0 && err == nil {
-		err = errors.New("Thumby did not respond in time")
+		err = errors.New("no response from Thumby before timeout")
 	}
 	return n, err
 }
 
 type link struct {
 	port
-	in *bufio.Reader
+	in     *bufio.Reader
+	reader *timedReader
 }
 
-func connect(p port) *link { return &link{p, bufio.NewReaderSize(timedReader{p}, 16384)} }
+func connect(p port) *link {
+	r := &timedReader{Reader: p}
+	return &link{p, bufio.NewReaderSize(r, 16384), r}
+}
 func (l *link) send(cmd string) error {
 	n, err := io.WriteString(l.port, cmd)
 	if err == nil && n != len(cmd) {
 		return io.ErrShortWrite
 	}
+	// A trickle of partial responses must not reset the timeout forever.
+	l.reader.deadline = time.Now().Add(6 * time.Second)
 	return err
 }
 func (l *link) until(delim byte) (string, error) {
 	b, err := l.in.ReadSlice(delim)
 	if err != nil {
-		return "", fmt.Errorf("Reading USB response: %w", err)
+		return "", fmt.Errorf("reading USB response: %w", err)
 	}
 	return string(b[:len(b)-1]), nil
 }
@@ -112,15 +178,21 @@ type Board struct {
 func (b Board) Ready() bool   { return !b.Stock && b.Game != nil && !b.Dirty && !b.Stopped }
 func (b Board) HasSave() bool { return b.Seq != 0 }
 
+// A halted firmware still serves READ for the last committed slot.
+// It may never clear dirty after a failed in-game save.
+func (b Board) CanDownload() bool {
+	return !b.Stock && b.Game != nil && b.HasSave() && (b.Stopped || !b.Dirty)
+}
+
 type metadata struct{ Firmware, GameID, Seq, Options, Checksum uint32 }
 
 func number(s string, base int) (uint32, error) {
 	if base == 16 && len(s) != 8 {
-		return 0, errors.New("Invalid device identifier or checksum")
+		return 0, errors.New("invalid device identifier or checksum")
 	}
 	value, err := strconv.ParseUint(s, base, 32)
 	if err != nil {
-		return 0, errors.New("Malformed device response")
+		return 0, errors.New("malformed device response")
 	}
 	return uint32(value), nil
 }
@@ -132,7 +204,7 @@ func (l *link) check() (metadata, error) {
 	}
 	fields := strings.Fields(s)
 	if len(fields) != 6 || fields[0] != "CHECK" {
-		return metadata{}, errors.New("Device check failed")
+		return metadata{}, errors.New("device check failed")
 	}
 	var m metadata
 	for i, dst := range []*uint32{&m.Firmware, &m.GameID, &m.Seq, &m.Options, &m.Checksum} {
@@ -145,10 +217,17 @@ func (l *link) check() (metadata, error) {
 			return metadata{}, err
 		}
 	}
+	if m.Seq == 0 && m.Checksum != 0 {
+		return metadata{}, errors.New("inconsistent save status from Thumby")
+	}
 	return m, nil
 }
 
 func (l *link) identify(ep endpoint) (Board, error) {
+	return l.identifyPoll(ep, nil)
+}
+
+func (l *link) identifyPoll(ep endpoint, previous *Board) (Board, error) {
 	b := Board{endpoint: ep}
 	s, err := l.ask("?")
 	if err != nil {
@@ -156,23 +235,23 @@ func (l *link) identify(ep endpoint) (Board, error) {
 	}
 	f := strings.Fields(s)
 	if len(f) < 5 || f[0] != "THGB1" || len(f[1]) != 16 {
-		return b, errors.New("Unexpected USB device")
+		return b, errors.New("unexpected USB device")
 	}
 	if _, err = hex.DecodeString(f[1]); err != nil {
-		return b, errors.New("Invalid board ID")
+		return b, errors.New("invalid board ID")
 	}
 	b.Serial = strings.ToUpper(f[1])
 	kv := make(map[string]string)
 	for _, field := range f[2:] {
 		k, v, ok := strings.Cut(field, "=")
 		if _, exists := kv[k]; exists || !ok || v == "" {
-			return b, errors.New("Malformed device status")
+			return b, errors.New("malformed device status")
 		}
 		kv[k] = v
 	}
 	for _, k := range []string{"dirty", "stopped"} {
 		if kv[k] != "0" && kv[k] != "1" {
-			return b, errors.New("Unknown device status")
+			return b, errors.New("unknown device status")
 		}
 	}
 	b.Dirty = kv["dirty"] == "1"
@@ -187,6 +266,11 @@ func (l *link) identify(ep endpoint) (Board, error) {
 		if err != nil {
 			return b, err
 		}
+	} else if previous != nil && previous.endpoint == ep && previous.Serial == b.Serial && previous.Game != nil {
+		// Legacy status lacks the game ID. Avoid pausing gameplay to CRC the
+		// full cartridge each poll. Transfer sessions never use this cache.
+		b.Game = previous.Game
+		return b, nil
 	} else {
 		// Older builds report the cartridge ID only through CHECK.
 		m, e := l.check()
@@ -215,10 +299,10 @@ func (l *link) readSave(m metadata, report Progress) ([]byte, error) {
 			return nil, err
 		}
 		if len(row) != 512 {
-			return nil, errors.New("Unexpected save response length")
+			return nil, errors.New("unexpected save response length")
 		}
 		if _, err = hex.Decode(data[i*256:], []byte(row)); err != nil {
-			return nil, errors.New("Invalid USB save data")
+			return nil, errors.New("invalid USB save data")
 		}
 	}
 	after, err := l.check()
@@ -226,7 +310,7 @@ func (l *link) readSave(m metadata, report Progress) ([]byte, error) {
 		return nil, err
 	}
 	if after != m || crc32.ChecksumIEEE(data) != m.Checksum {
-		return nil, errors.New("Save changed during transfer or checksum failed. Save in-game and retry")
+		return nil, errors.New("save changed during transfer or checksum failed. Save in-game and retry")
 	}
 	return data, nil
 }
@@ -236,8 +320,8 @@ func (l *link) inspect(b Board, report Progress) (metadata, []byte, error) {
 	if err != nil {
 		return metadata{}, nil, err
 	}
-	if !found.Ready() || found != b {
-		return metadata{}, nil, errors.New("Device or save changed. Wait for saving to finish and reconnect")
+	if found != b || (!found.Ready() && !found.CanDownload()) {
+		return metadata{}, nil, errors.New("device or save changed. Wait for saving to finish and reconnect")
 	}
 	report("Checking installed game…")
 	m, err := l.check()
@@ -245,11 +329,27 @@ func (l *link) inspect(b Board, report Progress) (metadata, []byte, error) {
 		return m, nil, err
 	}
 	if m.Seq != b.Seq || m.GameID != b.Game.ID {
-		return m, nil, errors.New("Installed game or save changed")
+		return m, nil, errors.New("installed game or save changed")
 	}
 	data, err := l.readSave(m, report)
 	if err == nil && data != nil && !b.Game.Valid(data) {
-		err = errors.New("Device save failed validation")
+		err = errors.New("device save failed validation")
+	}
+	if err == nil {
+		err = l.confirmBoard(b)
 	}
 	return m, data, err
+}
+
+// CHECK describes flash. Only the status command reports pending saves,
+// a stopped emulator and the identity of the board using this port.
+func (l *link) confirmBoard(expected Board) error {
+	got, err := l.identifyPoll(expected.endpoint, &expected)
+	if err != nil {
+		return err
+	}
+	if got != expected {
+		return errors.New("device or save status changed. Check the Thumby and retry")
+	}
+	return nil
 }

@@ -14,15 +14,42 @@ import (
 	wr "github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
+// Limit UI tests to the desktop and USB boundaries. Production binds only
+// the App methods below, never paths or serial commands from JavaScript.
+type deviceClient interface {
+	Find(*device.Board) (*device.Board, error)
+	Flash(device.Board, *device.Image, string, device.Progress) error
+	Upload(device.Board, []byte, string, device.Progress) error
+	Download(device.Board, string, os.FileInfo, device.Progress) error
+}
+
+type desktop struct {
+	open     func(context.Context, wr.OpenDialogOptions) (string, error)
+	save     func(context.Context, wr.SaveDialogOptions) (string, error)
+	message  func(context.Context, wr.MessageDialogOptions) (string, error)
+	emit     func(context.Context, string, ...interface{})
+	recovery func() (string, error)
+}
+
+func newApp() *App {
+	return &App{client: device.New(), ui: desktop{
+		open: wr.OpenFileDialog, save: wr.SaveFileDialog, message: wr.MessageDialog,
+		emit: wr.EventsEmit, recovery: device.RecoveryDir,
+	}}
+}
+
 type App struct {
-	ctx    context.Context
-	client *device.Client
-	// A single lock covers the polling, native dialog and USB lifetimes.
-	mu      sync.Mutex
-	closing bool
-	board   *device.Board
-	game    *device.Profile
-	path    string
+	ctx      context.Context
+	client   deviceClient
+	ui       desktop
+	revision int
+	// Each operation owns the selection and session until end(). Close
+	// can interrupt background discovery, never a dialog or transfer.
+	mu                         sync.Mutex
+	closing, occupied, polling bool
+	board                      *device.Board
+	game                       *device.Profile
+	path                       string
 }
 
 type Game struct {
@@ -30,30 +57,43 @@ type Game struct {
 	Sound bool
 }
 type State struct {
-	Device                    string
-	Connected, Ready, HasSave bool
+	Device                        string
+	Connected, Ready, CanDownload bool
+	Revision                      int
+}
+
+func (a *App) startup(ctx context.Context) {
+	a.mu.Lock()
+	a.ctx = ctx
+	a.mu.Unlock()
 }
 
 func (a *App) beforeClose(context.Context) bool {
-	if !a.mu.TryLock() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.occupied && !a.polling {
 		return true
 	}
-	defer a.mu.Unlock()
 	a.closing = true
 	return false
 }
 
-var busy = errors.New("Another operation is in progress")
+var errBusy = errors.New("another operation is in progress")
 
-func (a *App) begin() bool {
-	if !a.mu.TryLock() {
+func (a *App) begin(polling bool) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.ctx == nil || a.closing || a.occupied {
 		return false
 	}
-	if a.closing {
-		a.mu.Unlock()
-		return false
-	}
+	a.occupied, a.polling = true, polling
 	return true
+}
+
+func (a *App) end() {
+	a.mu.Lock()
+	a.occupied, a.polling = false, false
+	a.mu.Unlock()
 }
 
 func (a *App) Games() []Game {
@@ -65,24 +105,30 @@ func (a *App) Games() []Game {
 }
 
 func (a *App) Poll() (State, error) {
-	if !a.begin() {
-		return State{}, busy
+	if !a.begin(true) {
+		return State{}, errBusy
 	}
-	defer a.mu.Unlock()
-	b, err := a.client.Find()
+	defer a.end()
+	b, err := a.client.Find(a.board)
+	if (a.board == nil) != (b == nil) || b != nil && a.board != nil && *a.board != *b {
+		a.revision++
+	}
 	a.board = b
 	if err != nil {
 		return State{}, err
 	}
 	if b == nil {
-		return State{Device: "Connect a powered Thumby"}, nil
+		return State{Device: "Connect a powered Thumby", Revision: a.revision}, nil
 	}
-	state := State{Connected: b.Stock || b.Ready(), Ready: b.Ready(), HasSave: b.HasSave()}
+	state := State{Connected: b.Stock || b.Ready(), Ready: b.Ready(), CanDownload: b.CanDownload(), Revision: a.revision}
 	switch {
 	case b.Stock:
 		state.Device = "Stock device"
 	case b.Stopped:
 		state.Device = "Stopped · Check the Thumby"
+		if b.CanDownload() {
+			state.Device = "Stopped · Last save available to download"
+		}
 	case b.Game == nil:
 		state.Device = "Unsupported game"
 	case b.Dirty:
@@ -94,19 +140,19 @@ func (a *App) Poll() (State, error) {
 	return state, nil
 }
 
-func (a *App) Choose(index int) (string, error) {
-	if !a.begin() {
-		return "", busy
+func (a *App) Choose(index int, browse bool) (string, error) {
+	if !a.begin(false) {
+		return "", errBusy
 	}
-	defer a.mu.Unlock()
+	defer a.end()
 	if index < 0 || index >= len(device.Profiles) {
-		return "", errors.New("Choose a game first")
+		return "", errors.New("choose a game first")
 	}
 	game := device.Profiles[index]
-	if game != a.game {
+	if !browse || game != a.game {
 		a.game, a.path = nil, ""
 	}
-	path, err := wr.OpenFileDialog(a.ctx, wr.OpenDialogOptions{
+	path, err := a.ui.open(a.ctx, wr.OpenDialogOptions{
 		Title:   "Choose the " + game.Title + " game file",
 		Filters: []wr.FileFilter{{DisplayName: "Game Boy files", Pattern: "*.gb;*.gbc;*.GB;*.GBC"}},
 	})
@@ -114,10 +160,10 @@ func (a *App) Choose(index int) (string, error) {
 		return "", err
 	}
 	if path == "" {
-		if a.game != nil {
-			return filepath.Base(a.path), nil
+		if a.game == nil {
+			return "", nil
 		}
-		return "", nil
+		path = a.path
 	}
 	if _, err = game.ReadROM(path); err != nil {
 		a.game, a.path = nil, ""
@@ -133,7 +179,7 @@ func (a *App) confirm(title, msg string) (bool, error) {
 	if runtime.GOOS == "linux" {
 		msg = strings.ReplaceAll(msg, "%", "%%")
 	}
-	choice, err := wr.MessageDialog(a.ctx, wr.MessageDialogOptions{
+	choice, err := a.ui.message(a.ctx, wr.MessageDialogOptions{
 		Type: wr.QuestionDialog, Title: title, Message: msg, Buttons: []string{"Yes", "No"}, DefaultButton: "No", CancelButton: "No",
 	})
 	return choice == "Yes", err
@@ -141,18 +187,30 @@ func (a *App) confirm(title, msg string) (bool, error) {
 
 const restart = "\n\nThe Thumby will restart. Unsaved progress will be lost. Keep USB connected."
 
-func (a *App) Flash(zoom int, sound bool) (string, error) {
-	if !a.begin() {
-		return "", busy
+var errDeviceChanged = errors.New("device or save changed since the last check. Review the connected Thumby and retry")
+
+func (a *App) Flash(revision, zoom int, sound bool) (string, error) {
+	if !a.begin(false) {
+		return "", errBusy
 	}
-	defer a.mu.Unlock()
+	defer a.end()
+	if revision != a.revision {
+		return "", errDeviceChanged
+	}
 	if a.game == nil || a.board == nil || (!a.board.Stock && !a.board.Ready()) {
-		return "", errors.New("Connect a ready Thumby and choose a game file")
+		return "", errors.New("connect a ready Thumby and choose a game file")
+	}
+	if zoom < 0 || zoom > device.MaxZoom || sound && !a.game.Sound {
+		return "", errors.New("invalid game settings")
 	}
 	b := *a.board
-	root, err := device.RecoveryDir()
-	if err != nil {
-		return "", err
+	var root string
+	if b.Stock || b.HasSave() && b.Game != a.game {
+		var err error
+		root, err = a.ui.recovery()
+		if err != nil {
+			return "", err
+		}
 	}
 	audio := "off"
 	if sound {
@@ -163,7 +221,7 @@ func (a *App) Flash(zoom int, sound bool) (string, error) {
 	case b.Stock:
 		msg += "\nThe original firmware will be backed up and replaced. Keep the backup in " + root + "."
 	case b.HasSave() && b.Game != a.game:
-		msg += "\nThis erases the current save. Cancel and download it first to keep it."
+		msg += "\nThis replaces the current save. A backup will be kept in " + root + "."
 	case b.HasSave():
 		msg += "\nYour current save will stay on the Thumby."
 	}
@@ -183,21 +241,24 @@ func (a *App) Flash(zoom int, sound bool) (string, error) {
 }
 
 func (a *App) progress(last *string) device.Progress {
-	return func(s string) { *last = s; wr.EventsEmit(a.ctx, "progress", s) }
+	return func(s string) { *last = s; a.ui.emit(a.ctx, "progress", s) }
 }
 
 var saves = []wr.FileFilter{{DisplayName: "Game Boy save", Pattern: "*.sav;*.SAV"}, {DisplayName: "All files", Pattern: "*"}}
 
-func (a *App) Download() (string, error) {
-	if !a.begin() {
-		return "", busy
+func (a *App) Download(revision int) (string, error) {
+	if !a.begin(false) {
+		return "", errBusy
 	}
-	defer a.mu.Unlock()
-	if a.board == nil || !a.board.Ready() || !a.board.HasSave() {
-		return "", errors.New("No save available")
+	defer a.end()
+	if revision != a.revision {
+		return "", errDeviceChanged
+	}
+	if a.board == nil || !a.board.CanDownload() {
+		return "", errors.New("no save available")
 	}
 	b := *a.board
-	path, err := wr.SaveFileDialog(a.ctx, wr.SaveDialogOptions{Title: "Download save", DefaultFilename: b.Game.SaveName, Filters: saves, CanCreateDirectories: true})
+	path, err := a.ui.save(a.ctx, wr.SaveDialogOptions{Title: "Download save", DefaultFilename: b.Game.SaveName, Filters: saves, CanCreateDirectories: true})
 	if err != nil || path == "" {
 		return "", err
 	}
@@ -205,12 +266,15 @@ func (a *App) Download() (string, error) {
 		path += ".sav"
 	}
 	info, err := os.Lstat(path)
-	replace := err == nil
-	if replace {
+	if err == nil {
 		if !info.Mode().IsRegular() {
-			return "", errors.New("Choose a regular save file")
+			return "", errors.New("choose a regular save file")
 		}
-		ok, e := a.confirm("Replace file", "Replace "+filepath.Base(path)+" with the save from the Thumby?")
+		switch strings.ToLower(filepath.Ext(path)) {
+		case ".gb", ".gbc", ".bin", ".uf2":
+			return "", errors.New("choose a save filename. Game and firmware files cannot be replaced")
+		}
+		ok, e := a.confirm("Replace file", "Replace "+path+" with the save from the Thumby?")
 		if e != nil || !ok {
 			return "", e
 		}
@@ -218,22 +282,25 @@ func (a *App) Download() (string, error) {
 		return "", err
 	}
 	var status string
-	if err = a.client.Download(b, path, replace, a.progress(&status)); err != nil {
+	if err = a.client.Download(b, path, info, a.progress(&status)); err != nil {
 		return "", err
 	}
 	return "Downloaded " + filepath.Base(path) + ".", nil
 }
 
-func (a *App) Upload() (string, error) {
-	if !a.begin() {
-		return "", busy
+func (a *App) Upload(revision int) (string, error) {
+	if !a.begin(false) {
+		return "", errBusy
 	}
-	defer a.mu.Unlock()
+	defer a.end()
+	if revision != a.revision {
+		return "", errDeviceChanged
+	}
 	if a.board == nil || !a.board.Ready() {
-		return "", errors.New("Device not ready")
+		return "", errors.New("device not ready")
 	}
 	b := *a.board
-	path, err := wr.OpenFileDialog(a.ctx, wr.OpenDialogOptions{Title: "Upload save for " + b.Game.Title, Filters: saves})
+	path, err := a.ui.open(a.ctx, wr.OpenDialogOptions{Title: "Upload save for " + b.Game.Title, Filters: saves})
 	if err != nil || path == "" {
 		return "", err
 	}
@@ -242,8 +309,13 @@ func (a *App) Upload() (string, error) {
 		return "", err
 	}
 	msg := "Upload " + filepath.Base(path) + " to " + b.Game.Title + "?"
+	var root string
 	if b.HasSave() {
-		msg += "\nThis replaces the current save on the Thumby."
+		root, err = a.ui.recovery()
+		if err != nil {
+			return "", err
+		}
+		msg += "\nThis replaces the current save. A verified backup will be kept in " + root + "."
 	}
 	ok, err := a.confirm("Upload save", msg+restart)
 	if err != nil || !ok {
@@ -251,6 +323,6 @@ func (a *App) Upload() (string, error) {
 	}
 	a.board = nil
 	var result string
-	err = a.client.Upload(b, save, a.progress(&result))
+	err = a.client.Upload(b, save, root, a.progress(&result))
 	return result, err
 }

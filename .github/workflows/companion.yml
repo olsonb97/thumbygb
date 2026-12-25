@@ -55,7 +55,14 @@ jobs:
       - name: Install the CLI matching go.mod
         run: go install "github.com/wailsapp/wails/v2/cmd/wails@$(go list -m -f '{{.Version}}' github.com/wailsapp/wails/v2)"
       - run: python build.py
-      - run: go test -tags webkit2_41 ./...
+      - run: go mod verify
+      - name: Test the desktop and device layers
+        run: |
+          if [[ "$RUNNER_OS" == "Linux" ]]; then
+            go test -race -tags webkit2_41 ./...
+          else
+            go test -tags webkit2_41 ./...
+          fi
       - run: go vet -tags webkit2_41 ./...
       - name: Check the Linux window title and native file chooser
         if: runner.os == 'Linux'

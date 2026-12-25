@@ -25,15 +25,20 @@ func TestTitleFromBuildMetadata(t *testing.T) {
 }
 
 func TestOperationLock(t *testing.T) {
-	a := &App{}
-	if !a.begin() {
+	a := newApp()
+	a.startup(context.Background())
+	if !a.begin(false) {
 		t.Fatal("could not start operation")
 	}
-	if a.begin() || !a.beforeClose(context.Background()) {
+	if a.begin(true) || !a.beforeClose(context.Background()) {
 		t.Fatal("transfer could be interrupted")
 	}
-	a.mu.Unlock()
-	if a.beforeClose(context.Background()) || a.begin() {
+	a.end()
+	if !a.begin(true) || a.beforeClose(context.Background()) {
+		t.Fatal("background discovery prevented closing the window")
+	}
+	a.end()
+	if a.beforeClose(context.Background()) || a.begin(false) {
 		t.Fatal("new work accepted during shutdown")
 	}
 }

@@ -77,9 +77,13 @@ Zoom defaults to 100%. Sound is experimental and off by default. Reflashing the 
 Save in-game first. You can transfer saves without selecting a ROM.
 
 - **Download** copies your save to your computer.
-- **Upload** replaces the save on your Thumby with a compatible `.sav` file and restarts the device.
+- **Upload** replaces the save on your Thumby with a compatible `.sav` file and restarts the device. Identical saves skip the write and restart.
 
-**Switching games or restoring the original firmware erases your save.** Download it first.
+Before replacing a different save, the companion writes and verifies a `.sav` backup in your device ID folder under [Recovery](#install). It stops if the backup fails. Files are named by the hash of their contents. To recover one, choose **Upload** and select the backup. Keep the recovery folder private. On Windows, keep it when replacing the extracted app folder.
+
+If the device has stopped but still reports a committed save, **Download** can recover that save after validation. Flash and upload stay disabled. Progress that never finished saving may be missing.
+
+**Restoring the original firmware erases your save.** Download it first. If the boot drive fails to mount or verification fails, check the device before retrying. Start in normal mode for companion operations. Use the manual boot key combination only for recovery.
 
 ## Restore the original firmware
 
@@ -116,7 +120,15 @@ dotnet run --project compat/Reference.csproj -- compat/out
 THUMBYGB_REFERENCE="$PWD/compat/out" go test -race -v ./internal/...
 ```
 
-The [build workflow](.github/workflows/companion.yml) runs the reference tests before packaging. They use synthetic data. Before a public release, verify first install, in-game saving, download, upload, changing settings and recovery on hardware.
+The [build workflow](.github/workflows/companion.yml) checks the original game profile, 32,768 save mutations and 68 full image, UF2 and recovery comparisons using synthetic data. Independent tests cover interrupted saves, drive changes, stale confirmations and failed readback. Each build checks the archived executable against the verified binary.
+
+Before publishing, run this hardware check on each supported OS using a disposable save and a personal ROM.
+
+1. Confirm normal USB discovery. On first install, save copies of the matching `.bin` and `.uf2` recovery files outside the app folder.
+2. Save in-game, wait for completion, power-cycle, then download twice without selecting a ROM. Compare the files byte for byte.
+3. Change zoom and sound, reflash, then verify the save still loads and downloads identically.
+4. Upload a second valid save. Download it and compare the bytes. Restore the first save from the automatic backup and confirm it loads.
+5. Confirm cancelling a flash or upload leaves the device untouched. Test the [manual restore](#restore-the-original-firmware) with the matching recovery file and verify the original menu boots.
 
 ### Firmware and legacy Windows client
 

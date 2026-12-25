@@ -29,6 +29,9 @@ type simulator struct {
 func newBoard(t *testing.T, stock bool) *simulator {
 	s := &simulator{t: t, ep: endpoint{"port1", "usb1", stock}, id: "0123456789ABCDEF",
 		path: filepath.Join(t.TempDir(), "THUMBY.UF2"), flash: bytes.Repeat([]byte{0xab}, FlashSize)}
+	if err := os.WriteFile(filepath.Join(filepath.Dir(s.path), "INFO_UF2.TXT"), []byte("UF2 Bootloader\r\nBoard-ID: RPI-RP2\r\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	if !stock {
 		copy(s.flash, testImage(1).Data)
 		slot, err := slots(Profiles[0], sampleSave())
@@ -96,9 +99,42 @@ func (s *simulator) restart() {
 		s.flash[10] ^= 1
 	case "readback":
 		s.flash[SaveOffset+4096] ^= 1
+		s.commit(SaveOffset, 1)
+	case "rollback":
+		s.commit(SaveOffset, 2)
 	case "wrong board":
 		s.id = "FEDCBA9876543210"
 	}
+}
+
+// Model the device's two independently committed pages from the C layout.
+// A partial write cannot become active until both CRCs and the ID match.
+func (s *simulator) active(id uint32) (uint32, []byte) {
+	read := binary.LittleEndian.Uint32
+	var seq uint32
+	var save []byte
+	for _, offset := range []int{0x1e0000, 0x1f0000} {
+		page := s.flash[offset:]
+		if read(page) != 0x31564754 || read(page[4:]) != id || read(page[8:]) <= seq ||
+			read(page[16:]) != crc32.ChecksumIEEE(page[:16]) {
+			continue
+		}
+		candidate := page[4096 : 4096+32768]
+		if read(page[12:]) == crc32.ChecksumIEEE(candidate) && validYellow(candidate) {
+			seq, save = read(page[8:]), candidate
+		}
+	}
+	return seq, save
+}
+
+func (s *simulator) commit(offset int, seq uint32) {
+	page := s.flash[offset:]
+	put := binary.LittleEndian.PutUint32
+	put(page, 0x31564754)
+	put(page[4:], Profiles[0].ID)
+	put(page[8:], seq)
+	put(page[12:], crc32.ChecksumIEEE(page[4096:4096+32768]))
+	put(page[16:], crc32.ChecksumIEEE(page[:16]))
 }
 
 type console struct {
@@ -120,12 +156,7 @@ func (c *console) Write(b []byte) (int, error) {
 	cmd := string(b)
 	u32 := binary.LittleEndian.Uint32
 	id := u32(s.flash[MetaOffset+8:])
-	seq := u32(s.flash[SaveOffset+8:])
-	save := s.flash[SaveOffset+4096 : SaveOffset+4096+SaveSize]
-	if u32(s.flash[SaveOffset:]) != 0x31564754 {
-		seq = 0
-		save = nil
-	}
+	seq, save := s.active(id)
 	switch {
 	case cmd == "\r\x03\x03":
 	case cmd == "\r\x01":
@@ -163,7 +194,12 @@ func (c *console) Write(b []byte) (int, error) {
 		if s.fault == "malformed" {
 			dirty = "0 dirty=1"
 		}
-		fmt.Fprintf(&c.in, "THGB1 %s seq=%d dirty=%s%s stopped=0\r\n", s.id, seq, dirty, game)
+		stopped := 0
+		if s.fault == "stopped" {
+			stopped = 1
+			dirty = "1"
+		}
+		fmt.Fprintf(&c.in, "THGB1 %s seq=%d dirty=%s%s stopped=%d\r\n", s.id, seq, dirty, game, stopped)
 	case cmd == "TGB CHECK\n":
 		fmt.Fprintf(&c.in, "CHECK %08x %08x %d %d %08x\r\n", crc32.ChecksumIEEE(s.flash[:GameEnd]), id, seq, u32(s.flash[MetaOffset+16:]), crc32.ChecksumIEEE(save))
 	case strings.HasPrefix(cmd, "TGB READ "):
@@ -171,12 +207,15 @@ func (c *console) Write(b []byte) (int, error) {
 		if _, err := fmt.Sscanf(cmd, "TGB READ %d\n", &i); err != nil {
 			s.t.Fatal(err)
 		}
+		if i == 127 && s.fault == "late dirty" {
+			s.fault = "saving"
+		}
 		row := bytes.Clone(save[i*256 : (i+1)*256])
 		if s.fault == "checksum" {
 			row[0] ^= 1
 		}
 		if s.fault == "changed" && i == 75 {
-			s.flash[SaveOffset+8]++
+			s.commit(SaveOffset, seq+1)
 		}
 		fmt.Fprintf(&c.in, "%x\r\n", row)
 	case cmd == "TGB BOOT\n":
@@ -194,7 +233,7 @@ func (c *console) Write(b []byte) (int, error) {
 
 func (s *simulator) find() Board {
 	s.t.Helper()
-	b, err := s.client.Find()
+	b, err := s.client.Find(nil)
 	if err != nil || b == nil {
 		s.t.Fatal("discovery failed", err)
 	}
@@ -222,7 +261,7 @@ func TestInstallAndSaves(t *testing.T) {
 	before := bytes.Clone(s.flash[:SaveOffset])
 	save := sampleSave()
 	for i := 0; i < 2; i++ {
-		if err := c.Upload(s.find(), save, ignore); err != nil {
+		if err := c.Upload(s.find(), save, root, ignore); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -230,20 +269,28 @@ func TestInstallAndSaves(t *testing.T) {
 		t.Fatal("redundant or out-of-range upload")
 	}
 	dest := filepath.Join(root, "download.sav")
-	if err := c.Download(s.find(), dest, false, ignore); err != nil {
+	if err := c.Download(s.find(), dest, nil, ignore); err != nil {
 		t.Fatal(err)
 	}
 	if !bytes.Equal(mustRead(t, dest), save) {
 		t.Fatal("save changed during download")
 	}
-	if err := c.Download(s.find(), dest, false, ignore); err == nil {
+	if err := c.Download(s.find(), dest, nil, ignore); err == nil {
 		t.Fatal("overwrote existing file")
 	}
 	save[10]++
-	if err := c.Upload(s.find(), save, ignore); err != nil {
+	if err := c.Upload(s.find(), save, root, ignore); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.Download(s.find(), dest, true, ignore); err != nil {
+	backup := filepath.Join(root, s.id, fmt.Sprintf("%x.sav", sha256.Sum256(sampleSave())))
+	if !bytes.Equal(mustRead(t, backup), sampleSave()) {
+		t.Fatal("previous save not recoverable")
+	}
+	previous, err := os.Lstat(dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Download(s.find(), dest, previous, ignore); err != nil {
 		t.Fatal(err)
 	}
 	if !bytes.Equal(mustRead(t, dest), save) {
@@ -260,7 +307,7 @@ func TestInstallAndSaves(t *testing.T) {
 }
 
 func TestAbortBeforeWriting(t *testing.T) {
-	for _, fault := range []string{"unstable", "checksum", "timeout", "malformed", "changed", "busy", "saving", "serial", "duplicate", "existing drive"} {
+	for _, fault := range []string{"unstable", "checksum", "timeout", "malformed", "changed", "late dirty", "busy", "saving", "serial", "duplicate", "existing drive"} {
 		t.Run(fault, func(t *testing.T) {
 			s := newBoard(t, fault == "unstable")
 			b := s.find()
@@ -281,7 +328,7 @@ func TestAbortBeforeWriting(t *testing.T) {
 }
 
 func TestRestartVerification(t *testing.T) {
-	for _, fault := range []string{"firmware", "wrong board", "readback", "legacy"} {
+	for _, fault := range []string{"firmware", "wrong board", "readback", "rollback", "legacy"} {
 		t.Run(fault, func(t *testing.T) {
 			s := newBoard(t, false)
 			s.fault = fault

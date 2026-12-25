@@ -7,6 +7,11 @@ var root = Path.GetFullPath(args[0]);
 Directory.CreateDirectory(root);
 void Write(string file, byte[] data) => File.WriteAllBytes(Path.Combine(root, file), data);
 var game = Profile.All[0];
+// Pin the real profile before substituting the synthetic ROM below.
+Write("profile.json", System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new {
+    game.Id, game.Title, game.Language, SaveName = game.DefaultSaveName,
+    Digest = game.RomHash, game.Size, Sound = game.SupportsSound
+}));
 var rom = new byte[game.Size];
 new Random(412).NextBytes(rom);
 Write("sample.dat", rom);
@@ -20,6 +25,14 @@ save[0x2f2c] = 2;
 save[0x3523] = 255;
 for (int i = 0x2598; i < 0x3523; i++) save[0x3523] -= save[i];
 Write("save.dat", save);
+var verdicts = new byte[save.Length];
+for (int i = 0; i < save.Length; i++)
+{
+    save[i] ^= 1;
+    verdicts[i] = game.Valid(save) ? (byte)1 : (byte)0;
+    save[i] ^= 1;
+}
+Write("save-verdicts.dat", verdicts);
 foreach (bool sound in new[] { false, true })
     for (int zoom = 0; zoom <= Cartridge.MaxZoomStep; zoom++)
     {

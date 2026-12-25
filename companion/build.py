@@ -11,13 +11,14 @@ import subprocess
 import tempfile
 import zipfile
 
-from prepare import BASE, prepare
+from prepare import BASE, FIRMWARE_HASH, prepare
 
 os.chdir(BASE)
 PROJECT = json.loads(Path("wails.json").read_text(encoding="utf-8"))
 VERSION = PROJECT["info"]["productVersion"]
-if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", VERSION):
-    raise SystemExit("Expected a numeric major.minor.patch in wails.json")
+if (not re.fullmatch(r"(0|[1-9][0-9]{0,4})(\.(0|[1-9][0-9]{0,4})){2}", VERSION)
+        or any(int(part) > 65535 for part in VERSION.split("."))):
+    raise SystemExit("Expected major.minor.patch with three Windows-compatible integers in wails.json")
 NAME = PROJECT["name"]
 STEM = f"{NAME}-{VERSION}"
 MACOS_MIN = "13.0"  # Match the Go toolchain deployment target.
@@ -62,6 +63,8 @@ def build(target, archive):
             env[key] = (env.get(key, "") + " -mmacosx-version-min=" + MACOS_MIN).strip()
     subprocess.run(args, env=env, check=True)
     firmware = Path("firmware.bin").read_bytes()
+    if hashlib.sha256(firmware).hexdigest() != FIRMWARE_HASH:
+        raise SystemExit("Firmware changed during compilation")
     folder = Path("build/bin")
     built = folder / executable
     if mac:
@@ -90,19 +93,34 @@ def build(target, archive):
     out = Path("../build/packages").resolve()
     out.mkdir(parents=True, exist_ok=True)
     dest = out / f"{STEM}-{TARGETS[target]}.zip"
-    with tempfile.TemporaryDirectory() as temp:
-        stage = Path(temp)
+    # Keep the previous ZIP intact until the entire replacement is verified.
+    with tempfile.TemporaryDirectory(dir=out) as temp:
+        stage = Path(temp) / "package"
+        stage.mkdir()
+        archive_path = Path(temp) / dest.name
         if mac:
             shutil.copytree(bundle, stage / f"{STEM}.app")
+            entry = f"{STEM}.app/Contents/MacOS/{executable}"
         else:
             shutil.copy2(built, stage / executable)
+            entry = executable
         for doc in ("LICENSE", "NOTICES.txt", "README.md"):
             shutil.copy2(BASE.parent / doc, stage)
         licenses(target, stage / "DEPENDENCIES.txt")
-        with zipfile.ZipFile(dest, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as pack:
+        with zipfile.ZipFile(archive_path, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as pack:
             for f in sorted(stage.rglob("*")):
                 if f.is_file():
                     pack.write(f, f.relative_to(stage))
+        with zipfile.ZipFile(archive_path) as pack:
+            if pack.testzip() or pack.read(entry) != built.read_bytes():
+                raise SystemExit("Archive integrity check failed")
+            if not windows and not (pack.getinfo(entry).external_attr >> 16) & 0o111:
+                raise SystemExit("Packaged binary has no executable bit")
+            for doc in ("LICENSE", "NOTICES.txt", "README.md", "DEPENDENCIES.txt"):
+                if not pack.getinfo(doc).file_size:
+                    raise SystemExit(f"Empty document: {doc}")
+        archive_path.replace(dest)
+        print(f"Verified archive and executable: {entry}")
     print(dest, hashlib.sha256(dest.read_bytes()).hexdigest())
 
 

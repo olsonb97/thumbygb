@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/crc32"
+	"os"
 	"time"
 )
 
@@ -29,11 +30,11 @@ func (c *Client) single() (*endpoint, error) {
 	case 1:
 		return &candidates[0], nil
 	default:
-		return nil, errors.New("Connect only one compatible board at a time")
+		return nil, errors.New("connect only one compatible board at a time")
 	}
 }
 
-func (c *Client) Find() (*Board, error) {
+func (c *Client) Find(previous *Board) (*Board, error) {
 	ep, err := c.single()
 	if err != nil || ep == nil {
 		return nil, err
@@ -46,7 +47,7 @@ func (c *Client) Find() (*Board, error) {
 		return nil, err
 	}
 	defer p.Close()
-	b, err := connect(p).identify(*ep)
+	b, err := connect(p).identifyPoll(*ep, previous)
 	if err != nil {
 		return nil, err
 	}
@@ -61,7 +62,7 @@ func (c *Client) session(b Board) (*link, error) {
 		return nil, err
 	}
 	if ep == nil || *ep != b.endpoint {
-		return nil, errors.New("Device changed or disconnected. Reconnect and try again")
+		return nil, errors.New("device changed or disconnected. Reconnect and try again")
 	}
 	p, err := c.open(ep.Name)
 	if err != nil {
@@ -70,9 +71,9 @@ func (c *Client) session(b Board) (*link, error) {
 	return connect(p), nil
 }
 
-func (c *Client) Download(b Board, path string, replace bool, report Progress) error {
-	if !b.Ready() || !b.HasSave() {
-		return errors.New("No save available to download")
+func (c *Client) Download(b Board, path string, previous os.FileInfo, report Progress) error {
+	if !b.CanDownload() {
+		return errors.New("no save available to download")
 	}
 	l, err := c.session(b)
 	if err != nil {
@@ -84,9 +85,9 @@ func (c *Client) Download(b Board, path string, replace bool, report Progress) e
 		return err
 	}
 	if !b.Game.Valid(save) {
-		return errors.New("Invalid save")
+		return errors.New("invalid save")
 	}
-	return writeFile(path, save, replace)
+	return writeFile(path, save, previous)
 }
 
 // A transfer is either an install/update or a save-only upload.
@@ -98,20 +99,20 @@ type transfer struct {
 
 func (c *Client) Flash(b Board, im *Image, recovery string, report Progress) error {
 	if im == nil || len(im.Data) != GameEnd || im.Game == nil {
-		return errors.New("Missing cartridge")
+		return errors.New("missing cartridge")
 	}
 	return c.transfer(b, transfer{image: im, recovery: recovery}, report)
 }
-func (c *Client) Upload(b Board, save []byte, report Progress) error {
+func (c *Client) Upload(b Board, save []byte, recovery string, report Progress) error {
 	if !b.Ready() || !b.Game.Valid(save) {
-		return errors.New("Invalid save or device not ready")
+		return errors.New("invalid save or device not ready")
 	}
-	return c.transfer(b, transfer{upload: save}, report)
+	return c.transfer(b, transfer{upload: save, recovery: recovery}, report)
 }
 
 func (c *Client) transfer(b Board, t transfer, report Progress) error {
 	if !b.Stock && !b.Ready() {
-		return errors.New("Wait for the device to finish saving")
+		return errors.New("wait for the device to finish saving")
 	}
 	if err := c.noDrive(); err != nil {
 		return err
@@ -129,7 +130,7 @@ func (c *Client) transfer(b Board, t transfer, report Progress) error {
 	var current []byte
 	if b.Stock {
 		if t.recovery == "" {
-			return errors.New("Missing recovery folder")
+			return errors.New("missing recovery folder")
 		}
 		b.Serial, err = l.preserveStock(t.recovery, report, c.sleep)
 	} else {
@@ -145,6 +146,9 @@ func (c *Client) transfer(b Board, t transfer, report Progress) error {
 		want.Firmware = crc32.ChecksumIEEE(t.image.Data)
 		want.Options = t.image.Options
 		want.GameID = t.image.Game.ID
+		if t.image.Game != b.Game {
+			want.Seq = 0
+		}
 	} else {
 		if bytes.Equal(current, t.upload) {
 			report("The saves already match.")
@@ -156,9 +160,20 @@ func (c *Client) transfer(b Board, t transfer, report Progress) error {
 		}
 		payload, err = uf2(nil, slot)
 		save = t.upload
+		want.Seq = 1
 	}
 	if err != nil {
 		return err
+	}
+	if current != nil && !bytes.Equal(current, save) {
+		report("Backing up the current save…")
+		base, err := recoveryPath(t.recovery, b.Serial, current)
+		if err != nil {
+			return err
+		}
+		if err := preserve(base+".sav", current); err != nil {
+			return fmt.Errorf("could not back up the existing save. No data written to the Thumby: %w", err)
+		}
 	}
 	if err = c.noDrive(); err != nil {
 		return err
@@ -172,14 +187,17 @@ func (c *Client) transfer(b Board, t transfer, report Progress) error {
 			return e
 		}
 		if last != before {
-			return errors.New("The save changed. Save in-game and retry")
+			return errors.New("the save changed. Save in-game and retry")
+		}
+		if err := l.confirmBoard(b); err != nil {
+			return err
 		}
 		reply, e := l.ask("BOOT")
 		if e != nil {
 			return e
 		}
 		if reply != "BOOT" {
-			return errors.New("Boot request declined. Wait for saving to finish")
+			return errors.New("boot request declined. Wait for saving to finish")
 		}
 	}
 	if err != nil {
@@ -209,7 +227,8 @@ func (c *Client) transfer(b Board, t transfer, report Progress) error {
 
 func (c *Client) verify(id string, want metadata, save []byte, report Progress) error {
 	c.sleep(1600 * time.Millisecond)
-	for i := 0; i < 60; i++ {
+	deadline := time.Now().Add(25 * time.Second)
+	for i := 0; i < 60 && time.Now().Before(deadline); i++ {
 		c.sleep(350 * time.Millisecond)
 		ep, err := c.single()
 		if err != nil || ep == nil || ep.Stock {
@@ -227,23 +246,26 @@ func (c *Client) verify(id string, want metadata, save []byte, report Progress) 
 		}
 		defer l.Close()
 		if !b.Ready() || b.Game.ID != want.GameID {
-			return errors.New("Device not ready after restart. Check the Thumby")
+			return errors.New("device not ready after restart. Check the Thumby")
 		}
 		m, err := l.check()
 		if err != nil {
 			return err
 		}
-		if m.Firmware != want.Firmware || m.GameID != want.GameID || m.Options != want.Options || m.Seq != b.Seq {
-			return fmt.Errorf("Firmware verification failed for board %s", id)
+		if m.Firmware != want.Firmware || m.GameID != want.GameID || m.Options != want.Options {
+			return fmt.Errorf("firmware verification failed for board %s", id)
+		}
+		if m.Seq != b.Seq || m.Seq != want.Seq {
+			return errors.New("unexpected save generation after restart. Check the Thumby")
 		}
 		check, err := l.readSave(m, report)
 		if err != nil {
 			return err
 		}
 		if !bytes.Equal(check, save) {
-			return errors.New("Save verification failed. Check the Thumby")
+			return errors.New("save verification failed. Check the Thumby")
 		}
-		return nil
+		return l.confirmBoard(b)
 	}
-	return errors.New("Could not verify the original Thumby after restart. Check the device before retrying")
+	return errors.New("could not verify the original Thumby after restart. Check the device before retrying")
 }

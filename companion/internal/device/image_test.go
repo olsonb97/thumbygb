@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -38,9 +39,30 @@ func TestLegacyParity(t *testing.T) {
 		}
 	}
 	game := *Profiles[0]
+	var original Profile
+	if err := json.Unmarshal(read("profile.json"), &original); err != nil {
+		t.Fatal(err)
+	}
+	if game.ID != original.ID || game.Title != original.Title || game.Language != original.Language ||
+		game.SaveName != original.SaveName || game.Size != original.Size || game.Sound != original.Sound ||
+		game.Digest != original.Digest {
+		t.Fatal("Game profile differs from the Windows release")
+	}
 	game.Digest = fmt.Sprintf("%x", sha256.Sum256(read("sample.dat")))
 	fw := mustRead(t, "../../firmware.bin")
 	save := read("save.dat")
+	verdicts := read("save-verdicts.dat")
+	if len(verdicts) != SaveSize || !game.Valid(save) {
+		t.Fatal("Invalid save fixture")
+	}
+	for i, verdict := range verdicts {
+		save[i] ^= 1
+		if game.Valid(save) != (verdict == 1) {
+			t.Fatalf("C# save validation differs at offset %#x", i)
+		}
+		save[i] ^= 1
+	}
+	t.Logf("Profile and %d save mutations match C#", len(verdicts))
 	for zoom := 0; zoom <= MaxZoom; zoom++ {
 		for sound := 0; sound < 2; sound++ {
 			name := fmt.Sprintf("%d-%d", zoom, sound)

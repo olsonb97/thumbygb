@@ -16,7 +16,7 @@ func volumes() ([]volume, error) {
 		return nil, err
 	}
 	if n >= len(mounts) {
-		return nil, fmt.Errorf("Mounts changed while checking boot volume")
+		return nil, fmt.Errorf("mounts changed while checking boot volume")
 	}
 	var out []volume
 	for _, m := range mounts[:n] {

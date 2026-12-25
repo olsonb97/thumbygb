@@ -17,7 +17,7 @@ func (l *link) raw(code string) (string, error) {
 	}
 	var ack [2]byte
 	if _, err := io.ReadFull(l.in, ack[:]); err != nil || string(ack[:]) != "OK" {
-		return "", errors.New("Stock console did not respond")
+		return "", errors.New("stock console did not respond")
 	}
 	data, err := l.until(4)
 	if err != nil {
@@ -29,7 +29,7 @@ func (l *link) raw(code string) (string, error) {
 	}
 	end, err := l.in.ReadByte()
 	if err != nil || end != '>' || stderr != "" {
-		return "", errors.New("Could not verify the original Thumby")
+		return "", errors.New("could not verify the original Thumby")
 	}
 	return strings.TrimSpace(data), nil
 }
@@ -52,15 +52,16 @@ func (l *link) preserveStock(root string, report Progress, sleep func(time.Durat
 			break
 		}
 		if err != nil || attempts >= 4 {
-			return "", errors.New("Could not enter the stock console. Restart the Thumby and retry")
+			return "", errors.New("could not enter the stock console. Restart the Thumby and retry")
 		}
 	}
-	id, err := l.raw("import machine,os,ubinascii,uctypes,gc\nassert 'thumby.cfg' in os.listdir()\ngc.collect()\nprint(ubinascii.hexlify(machine.unique_id()).decode())")
+	// MicroPython can optimize assertions away. Check explicitly instead.
+	id, err := l.raw("import machine,os,ubinascii,uctypes,gc\ngc.collect()\nprint(ubinascii.hexlify(machine.unique_id()).decode() if 'thumby.cfg' in os.listdir() else 'unknown')")
 	if err != nil {
 		return "", err
 	}
 	if _, err = hex.DecodeString(id); err != nil || len(id) != 16 {
-		return "", errors.New("Invalid stock board ID")
+		return "", errors.New("could not identify a stock Thumby. Check thumby.cfg and restart the device")
 	}
 	id = strings.ToUpper(id)
 	data := make([]byte, FlashSize)
@@ -75,15 +76,15 @@ func (l *link) preserveStock(root string, report Progress, sleep func(time.Durat
 				return "", e
 			}
 			if len(line) != len(page)*2 {
-				return "", errors.New("Incomplete stock firmware response")
+				return "", errors.New("incomplete stock firmware response")
 			}
 			if _, e = hex.Decode(page[:], []byte(line)); e != nil {
-				return "", errors.New("Invalid stock firmware response")
+				return "", errors.New("invalid stock firmware response")
 			}
 			if pass == 1 {
 				copy(data[i:], page[:])
 			} else if !bytes.Equal(page[:], data[i:i+len(page)]) {
-				return "", errors.New("Stock backup reads differ. Stopping")
+				return "", errors.New("stock backup reads differ. Stopping")
 			}
 		}
 	}

@@ -1,13 +1,13 @@
 interface Game { Label: string; Sound: boolean }
-interface DeviceState { Device: string; Connected: boolean; Ready: boolean; HasSave: boolean }
+interface DeviceState { Device: string; Connected: boolean; Ready: boolean; CanDownload: boolean; Revision: number }
 interface Window {
   go: { main: { App: {
     Games(): Promise<Game[]>
     Poll(): Promise<DeviceState>
-    Choose(index: number): Promise<string>
-    Flash(zoom: number, sound: boolean): Promise<string>
-    Download(): Promise<string>
-    Upload(): Promise<string>
+    Choose(index: number, browse: boolean): Promise<string>
+    Flash(revision: number, zoom: number, sound: boolean): Promise<string>
+    Download(revision: number): Promise<string>
+    Upload(revision: number): Promise<string>
   } } }
   runtime: { EventsOn(event: string, handler: (value: string) => void): void }
 }
@@ -35,7 +35,7 @@ function update() {
   browse.disabled = busy || !game
   sound.disabled = busy || !game?.Sound
   zoom.disabled = busy
-  download.disabled = busy || !deviceState?.Ready || !deviceState.HasSave
+  download.disabled = busy || !deviceState?.CanDownload
   upload.disabled = busy || !deviceState?.Ready
   flash.disabled = busy || !file || !game || !deviceState?.Connected
   fileLabel.textContent = file ? "✓  " + file : game ? "Choose a .gb or .gbc file." : "Select a game first."
@@ -48,6 +48,11 @@ function message(text: string, error = false) {
   statusLine.classList.toggle("error", error)
 }
 
+function errorMessage(error: unknown) {
+  const text = String(error)
+  return text.charAt(0).toUpperCase() + text.slice(1)
+}
+
 function poll() {
   if (busy || discovery) return
   discovery = window.go.main.App.Poll().then(state => {
@@ -56,7 +61,7 @@ function poll() {
     device.classList.remove("error")
   }).catch(error => {
     deviceState = undefined
-    device.textContent = String(error)
+    device.textContent = errorMessage(error)
     device.classList.add("error")
   }).finally(() => {
     discovery = undefined
@@ -64,16 +69,18 @@ function poll() {
   })
 }
 
-async function perform(action: () => Promise<string>) {
+async function perform(action: (revision: number) => Promise<string>) {
   if (busy) return
+  // Keep the device the user clicked, even if an in-flight poll finishes later.
+  const revision = deviceState?.Revision ?? -1
   busy = true
   message("")
   update()
   try {
     await discovery
-    message(await action())
+    message(await action(revision))
   } catch (error) {
-    message(String(error), true)
+    message(errorMessage(error), true)
   } finally {
     busy = false
     deviceState = undefined
@@ -82,12 +89,12 @@ async function perform(action: () => Promise<string>) {
   }
 }
 
-function choose() {
+function choose(rebrowse: boolean) {
   file = ""
   const index = picker.selectedIndex - 1
   if (index < 0) { update(); message(""); return }
   void perform(async () => {
-    file = await window.go.main.App.Choose(index)
+    file = await window.go.main.App.Choose(index, rebrowse)
     return ""
   })
 }
@@ -98,15 +105,15 @@ window.addEventListener("DOMContentLoaded", async () => {
     window.runtime.EventsOn("progress", value => { if (busy) message(value) })
     games = await api.Games()
     games.forEach((game, i) => picker.add(new Option(game.Label, String(i))))
-    picker.onchange = () => { sound.checked = false; choose() }
-    browse.onclick = choose
+    picker.onchange = () => { sound.checked = false; choose(false) }
+    browse.onclick = () => choose(true)
     zoom.oninput = () => {
       const value = zoom.valueAsNumber * 10
       element("percent").textContent = value === 100 ? "100% (integer)" : value === 0 ? "0% (original)" : value + "%"
     }
-    flash.onclick = () => perform(() => api.Flash(zoom.valueAsNumber, sound.checked))
-    upload.onclick = () => perform(() => api.Upload())
-    download.onclick = () => perform(() => api.Download())
+    flash.onclick = () => perform(revision => api.Flash(revision, zoom.valueAsNumber, sound.checked))
+    upload.onclick = () => perform(revision => api.Upload(revision))
+    download.onclick = () => perform(revision => api.Download(revision))
     update()
     poll()
     setInterval(poll, 3000)

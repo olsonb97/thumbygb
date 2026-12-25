@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 )
@@ -19,36 +18,63 @@ func bootDrives() ([]volume, error) {
 	}
 	var drives []volume
 	for _, v := range all {
-		path := filepath.Join(v.Root, "INFO_UF2.TXT")
-		info, err := os.Lstat(path)
+		match, err := checkVolume(v)
 		// Unrelated FAT volumes (e.g. /boot/efi) can be inaccessible.
 		if errors.Is(err, os.ErrNotExist) || errors.Is(err, os.ErrPermission) {
 			continue
 		}
 		if err != nil {
-			return nil, fmt.Errorf("Cannot inspect boot volume %s: %w", v.Root, err)
+			return nil, fmt.Errorf("cannot inspect boot volume %s: %w", v.Root, err)
 		}
-		if !info.Mode().IsRegular() || info.Size() > 4096 {
-			continue
-		}
-		data, err := os.ReadFile(path)
-		if err != nil {
-			return nil, err
-		}
-		if isRP2040(string(data)) {
+		if match {
 			drives = append(drives, v)
 		}
 	}
 	return drives, nil
 }
 
+func checkVolume(v volume) (bool, error) {
+	root, err := os.OpenRoot(v.Root)
+	if err != nil {
+		return false, err
+	}
+	defer root.Close()
+	return checkMarker(root)
+}
+
+func checkMarker(root *os.Root) (bool, error) {
+	const marker = "INFO_UF2.TXT"
+	info, err := root.Lstat(marker)
+	if err != nil {
+		return false, err
+	}
+	if !info.Mode().IsRegular() || info.Size() > 4096 {
+		return false, nil
+	}
+	f, err := root.Open(marker)
+	if err != nil {
+		return false, err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, 4097))
+	if err != nil {
+		return false, err
+	}
+	return len(data) <= 4096 && isRP2040(string(data)), nil
+}
+
 func isRP2040(info string) bool {
+	found := false
 	for _, line := range strings.Split(info, "\n") {
-		if strings.TrimSpace(line) == "Board-ID: RPI-RP2" {
-			return true
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "Board-ID:") {
+			if found || line != "Board-ID: RPI-RP2" {
+				return false
+			}
+			found = true
 		}
 	}
-	return false
+	return found
 }
 
 func (c *Client) noDrive() error {
@@ -57,7 +83,7 @@ func (c *Client) noDrive() error {
 		return err
 	}
 	if len(drives) != 0 {
-		return errors.New("Disconnect existing RPI-RP2 drives and start the Thumby normally")
+		return errors.New("disconnect existing RPI-RP2 drives and start the Thumby normally")
 	}
 	return nil
 }
@@ -80,18 +106,39 @@ func (c *Client) writeUF2(payload []byte, report Progress) error {
 		return err
 	}
 	if len(found) != 1 {
-		return errors.New("Expected one RPI-RP2 drive. Check that USB storage mounted and retry")
+		return errors.New("expected one RPI-RP2 drive. Check that USB storage mounted and retry")
 	}
+	// Hold this mount across the stability check and the write. A path
+	// lookup after unmount could otherwise create a UF2 on the host disk.
+	root, err := os.OpenRoot(found[0].Root)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
 	c.sleep(500 * time.Millisecond)
 	again, err := c.drives()
 	if err != nil {
 		return err
 	}
 	if len(again) != 1 || again[0] != found[0] {
-		return errors.New("Boot drive changed. No data written")
+		return errors.New("boot drive changed. No data written")
+	}
+	ports, err := c.ports()
+	if err != nil {
+		return err
+	}
+	if len(ports) != 0 {
+		return errors.New("a compatible serial device is still present in boot mode. No data written")
+	}
+	match, err := checkMarker(root)
+	if err != nil {
+		return fmt.Errorf("cannot recheck boot drive: %w", err)
+	}
+	if !match {
+		return errors.New("boot drive identifier changed. No data written")
 	}
 	report("Writing to Thumby. Keep USB connected…")
-	f, err := os.OpenFile(filepath.Join(found[0].Root, "THUMBY.UF2"), os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0600)
+	f, err := root.OpenFile("THUMBY.UF2", os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0600)
 	if err != nil {
 		return err
 	}

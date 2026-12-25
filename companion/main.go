@@ -1,13 +1,11 @@
 package main
 
 import (
-	"context"
 	"embed"
 	"encoding/json"
 	"io/fs"
 	"log"
 
-	"github.com/olsonb97/thumbygb/companion/internal/device"
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/options"
 	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
@@ -16,7 +14,7 @@ import (
 
 // Only public UI files are served by the webview.
 //
-//go:embed frontend/dist
+//go:embed frontend/dist/index.html frontend/dist/style.css frontend/dist/app.js
 var frontend embed.FS
 
 //go:embed firmware.bin
@@ -43,12 +41,12 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	app := &App{client: device.New()}
+	app := newApp()
 	err = wails.Run(&options.App{
 		Title: title(), Width: 716, Height: 598, MinWidth: 575, MinHeight: 505,
 		BackgroundColour:   options.NewRGB(240, 244, 246),
 		AssetServer:        &assetserver.Options{Assets: assets},
-		OnStartup:          func(ctx context.Context) { app.ctx = ctx },
+		OnStartup:          app.startup,
 		OnBeforeClose:      app.beforeClose,
 		Bind:               []interface{}{app},
 		SingleInstanceLock: &options.SingleInstanceLock{UniqueId: "da8e52b5-94b5-4000-a090-4e1e4d3160c3"},

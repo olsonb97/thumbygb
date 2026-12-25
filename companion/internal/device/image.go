@@ -58,6 +58,14 @@ func validYellow(data []byte) bool {
 }
 
 func readSized(path string, size int) ([]byte, error) {
+	// Opening a named pipe to inspect it can block forever on Unix.
+	before, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !before.Mode().IsRegular() || before.Size() != int64(size) {
+		return nil, fmt.Errorf("expected a regular file of %d bytes", size)
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
@@ -67,15 +75,19 @@ func readSized(path string, size int) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !info.Mode().IsRegular() || info.Size() != int64(size) {
-		return nil, fmt.Errorf("Expected a file of %d bytes", size)
+	if !info.Mode().IsRegular() || info.Size() != int64(size) || !os.SameFile(before, info) {
+		return nil, errors.New("file changed before it could be read")
 	}
 	p, err := io.ReadAll(io.LimitReader(f, int64(size+1)))
 	if err != nil {
 		return nil, err
 	}
-	if len(p) != size {
-		return nil, errors.New("File changed while reading")
+	after, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if len(p) != size || info.Size() != after.Size() || !info.ModTime().Equal(after.ModTime()) {
+		return nil, errors.New("file changed while reading")
 	}
 	return p, nil
 }
@@ -86,7 +98,7 @@ func (g *Profile) ReadROM(path string) ([]byte, error) {
 		return nil, err
 	}
 	if fmt.Sprintf("%x", sha256.Sum256(rom)) != g.Digest {
-		return nil, fmt.Errorf("Choose an unmodified %s (%s) .gb or .gbc file", g.Title, g.Language)
+		return nil, fmt.Errorf("choose an unmodified %s (%s) .gb or .gbc file", g.Title, g.Language)
 	}
 	return rom, nil
 }
@@ -97,7 +109,7 @@ func (g *Profile) ReadSave(path string) ([]byte, error) {
 		return nil, err
 	}
 	if !g.Valid(save) {
-		return nil, fmt.Errorf("Invalid save for %s", g.Title)
+		return nil, fmt.Errorf("invalid save for %s", g.Title)
 	}
 	return save, nil
 }
@@ -114,7 +126,7 @@ func (g *Profile) Package(firmware []byte, path string, zoom int, sound bool) (*
 		return nil, err
 	}
 	if len(firmware) == 0 || len(firmware) >= MetaOffset || len(rom) > GameEnd-ROMOffset || zoom < 0 || zoom > MaxZoom || sound && !g.Sound {
-		return nil, errors.New("Invalid firmware or cartridge settings")
+		return nil, errors.New("invalid firmware or cartridge settings")
 	}
 	options := uint32(1 | (MaxZoom-zoom)<<8)
 	if sound {
@@ -139,7 +151,7 @@ func slots(g *Profile, save []byte) ([]byte, error) {
 		return data, nil
 	}
 	if g == nil || !g.Valid(save) {
-		return nil, errors.New("Invalid save. Upload cancelled")
+		return nil, errors.New("invalid save. Upload cancelled")
 	}
 	put := binary.LittleEndian.PutUint32
 	put(data, 0x31564754)
@@ -154,7 +166,7 @@ func slots(g *Profile, save []byte) ([]byte, error) {
 // The save slots are a separate, non-contiguous region. Never pad the gap.
 func uf2(image, saves []byte) ([]byte, error) {
 	if len(image)%4096 != 0 || len(image) > FlashSize || saves != nil && (len(saves) != FlashSize-SaveOffset || len(image) > SaveOffset) || len(image)+len(saves) == 0 {
-		return nil, errors.New("Invalid flash bounds")
+		return nil, errors.New("invalid flash bounds")
 	}
 	n := (len(image) + len(saves)) / 256
 	out := make([]byte, n*512)
@@ -184,10 +196,10 @@ func uf2(image, saves []byte) ([]byte, error) {
 
 func (im *Image) plan(installed *Profile, current []byte) (payload, expectedSave []byte, err error) {
 	if len(im.Data) != GameEnd || im.Game == nil {
-		return nil, nil, errors.New("Invalid game image")
+		return nil, nil, errors.New("invalid game image")
 	}
 	if current != nil && (installed == nil || !installed.Valid(current)) {
-		return nil, nil, errors.New("Device save failed validation")
+		return nil, nil, errors.New("device save failed validation")
 	}
 	if installed == im.Game {
 		// Same-game updates leave the cartridge and BOTH save slots untouched.

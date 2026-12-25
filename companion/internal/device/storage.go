@@ -3,9 +3,9 @@ package device
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -34,12 +34,12 @@ func verifyFile(path string, expected []byte) error {
 		return err
 	}
 	if !bytes.Equal(expected, actual) {
-		return errors.New("File verification failed. Stopping")
+		return errors.New("file verification failed. Stopping")
 	}
 	return nil
 }
 
-func writeFile(path string, data []byte, replace bool) error {
+func writeFile(path string, data []byte, previous os.FileInfo) error {
 	f, err := os.CreateTemp(filepath.Dir(path), ".thumbygb-*")
 	if err != nil {
 		return err
@@ -59,26 +59,19 @@ func writeFile(path string, data []byte, replace bool) error {
 	if err = verifyFile(tmp, data); err != nil {
 		return err
 	}
-	if replace {
+	if previous != nil {
+		// The file picker and USB transfer can both take a long time.
+		// Never apply an old overwrite confirmation to a new destination.
+		now, statErr := os.Lstat(path)
+		if statErr != nil || !now.Mode().IsRegular() || !os.SameFile(previous, now) ||
+			now.Size() != previous.Size() || !now.ModTime().Equal(previous.ModTime()) {
+			return errors.New("destination changed during the download. Choose the file again")
+		}
 		err = os.Rename(tmp, path)
 	} else {
-		// Create exclusively, including on FAT/exFAT where hard links are unavailable.
-		var dst *os.File
-		dst, err = os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
-		if err != nil {
-			return err
-		}
-		if _, err = io.Copy(dst, bytes.NewReader(data)); err == nil {
-			err = dst.Sync()
-		}
-		closeErr = dst.Close()
-		if err == nil {
-			err = closeErr
-		}
-		if err != nil {
-			os.Remove(path)
-			return err
-		}
+		// Publish the verified bytes in one step. A new file created by
+		// another application while we read the save must win this race.
+		err = moveNew(tmp, path)
 	}
 	if err != nil {
 		return err
@@ -86,29 +79,51 @@ func writeFile(path string, data []byte, replace bool) error {
 	return verifyFile(path, data)
 }
 
-func backup(root, id string, data []byte) error {
-	if len(data) != FlashSize {
-		return errors.New("Incomplete original firmware")
+func recoveryPath(root, id string, data []byte) (string, error) {
+	if _, err := hex.DecodeString(id); err != nil || len(id) != 16 || root == "" {
+		return "", errors.New("missing recovery folder or invalid board ID")
 	}
 	dir := filepath.Join(root, id)
 	if err := os.MkdirAll(dir, 0700); err != nil {
+		return "", err
+	}
+	info, err := os.Lstat(dir)
+	if err != nil || !info.IsDir() {
+		return "", fmt.Errorf("expected a recovery directory at %s", dir)
+	}
+	return filepath.Join(dir, fmt.Sprintf("%x", sha256.Sum256(data))), nil
+}
+
+func preserve(path string, data []byte) error {
+	info, err := os.Lstat(path)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return writeFile(path, data, nil)
+	case err != nil:
+		return err
+	case !info.Mode().IsRegular():
+		return fmt.Errorf("expected a regular recovery file at %s", path)
+	}
+	if err := verifyFile(path, data); err != nil {
+		return fmt.Errorf("recovery backup differs at %s. %w", path, err)
+	}
+	return nil
+}
+
+func backup(root, id string, data []byte) error {
+	if len(data) != FlashSize {
+		return errors.New("incomplete original firmware")
+	}
+	base, err := recoveryPath(root, id, data)
+	if err != nil {
 		return err
 	}
-	base := filepath.Join(dir, fmt.Sprintf("%x", sha256.Sum256(data)))
 	restore, err := uf2(data, nil)
 	if err != nil {
 		return err
 	}
-	for ext, payload := range map[string][]byte{".bin": data, ".uf2": restore} {
-		path := base + ext
-		if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
-			if err = writeFile(path, payload, false); err != nil {
-				return err
-			}
-		}
-		if err = verifyFile(path, payload); err != nil {
-			return fmt.Errorf("Recovery backup differs at %s. %w", path, err)
-		}
+	if err := preserve(base+".bin", data); err != nil {
+		return err
 	}
-	return nil
+	return preserve(base+".uf2", restore)
 }
