@@ -99,20 +99,28 @@ func (a *App) Choose(index int) (string, error) {
 		return "", busy
 	}
 	defer a.mu.Unlock()
-	a.game = nil
-	a.path = ""
 	if index < 0 || index >= len(device.Profiles) {
 		return "", errors.New("Choose a game first")
 	}
 	game := device.Profiles[index]
+	if game != a.game {
+		a.game, a.path = nil, ""
+	}
 	path, err := wr.OpenFileDialog(a.ctx, wr.OpenDialogOptions{
 		Title:   "Choose the " + game.Title + " game file",
 		Filters: []wr.FileFilter{{DisplayName: "Game Boy files", Pattern: "*.gb;*.gbc;*.GB;*.GBC"}},
 	})
-	if err != nil || path == "" {
+	if err != nil {
 		return "", err
 	}
+	if path == "" {
+		if a.game != nil {
+			return filepath.Base(a.path), nil
+		}
+		return "", nil
+	}
 	if _, err = game.ReadROM(path); err != nil {
+		a.game, a.path = nil, ""
 		return "", err
 	}
 	a.game = game

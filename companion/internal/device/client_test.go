@@ -1,0 +1,312 @@
+package device
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/binary"
+	"fmt"
+	"hash/crc32"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// A simulated board speaks the serial protocol, disconnects, consumes the
+// actual UF2 file from a temporary drive, and comes back on a new port.
+type simulator struct {
+	t             *testing.T
+	client        *Client
+	ep            endpoint
+	id, path      string
+	boot          bool
+	flash         []byte
+	pages, writes int
+	fault         string
+}
+
+func newBoard(t *testing.T, stock bool) *simulator {
+	s := &simulator{t: t, ep: endpoint{"port1", "usb1", stock}, id: "0123456789ABCDEF",
+		path: filepath.Join(t.TempDir(), "THUMBY.UF2"), flash: bytes.Repeat([]byte{0xab}, FlashSize)}
+	if !stock {
+		copy(s.flash, testImage(1).Data)
+		slot, err := slots(Profiles[0], sampleSave())
+		if err != nil {
+			t.Fatal(err)
+		}
+		copy(s.flash[SaveOffset:], slot)
+	}
+	s.client = &Client{
+		ports: func() ([]endpoint, error) {
+			if s.boot {
+				return nil, nil
+			}
+			return []endpoint{s.ep}, nil
+		},
+		open: func(name string) (port, error) {
+			if name != s.ep.Name || s.boot {
+				t.Fatal("opened wrong port")
+			}
+			return &console{s: s}, nil
+		},
+		drives: func() ([]volume, error) {
+			if !s.boot {
+				return nil, nil
+			}
+			return []volume{{filepath.Dir(s.path), "boot1"}}, nil
+		},
+		sleep: func(time.Duration) {
+			if s.boot {
+				if _, err := os.Stat(s.path); err == nil {
+					s.restart()
+				}
+			}
+		},
+	}
+	return s
+}
+
+func testImage(options uint32) *Image {
+	im := &Image{Profiles[0], bytes.Repeat([]byte{0x5a}, GameEnd), options}
+	binary.LittleEndian.PutUint32(im.Data[MetaOffset+8:], im.Game.ID)
+	binary.LittleEndian.PutUint32(im.Data[MetaOffset+16:], options)
+	return im
+}
+
+func (s *simulator) restart() {
+	data := mustRead(s.t, s.path)
+	if err := os.Remove(s.path); err != nil {
+		s.t.Fatal(err)
+	}
+	u32 := binary.LittleEndian.Uint32
+	for i := 0; i < len(data); i += 512 {
+		block := data[i : i+512]
+		start := u32(block[12:]) - 0x10000000
+		if u32(block) != 0x0a324655 || u32(block[16:]) != 256 || u32(block[20:]) != uint32(i/512) || u32(block[24:]) != uint32(len(data)/512) {
+			s.t.Fatal("invalid UF2")
+		}
+		copy(s.flash[start:start+256], block[32:288])
+	}
+	s.writes++
+	s.boot = false
+	s.ep = endpoint{fmt.Sprintf("port%d", s.writes+1), "usb2", false}
+	switch s.fault {
+	case "firmware":
+		s.flash[10] ^= 1
+	case "readback":
+		s.flash[SaveOffset+4096] ^= 1
+	case "wrong board":
+		s.id = "FEDCBA9876543210"
+	}
+}
+
+type console struct {
+	s  *simulator
+	in bytes.Buffer
+}
+
+func (c *console) Close() error            { return nil }
+func (c *console) ResetInputBuffer() error { c.in.Reset(); return nil }
+func (c *console) Read(b []byte) (int, error) {
+	if c.in.Len() == 0 {
+		return 0, nil
+	} // serial timeout
+	return c.in.Read(b[:min(73, len(b))])
+}
+
+func (c *console) Write(b []byte) (int, error) {
+	s := c.s
+	cmd := string(b)
+	u32 := binary.LittleEndian.Uint32
+	id := u32(s.flash[MetaOffset+8:])
+	seq := u32(s.flash[SaveOffset+8:])
+	save := s.flash[SaveOffset+4096 : SaveOffset+4096+SaveSize]
+	if u32(s.flash[SaveOffset:]) != 0x31564754 {
+		seq = 0
+		save = nil
+	}
+	switch {
+	case cmd == "\r\x03\x03":
+	case cmd == "\r\x01":
+		c.in.WriteString(">>> \r\nraw REPL; CTRL-B to exit\r\n>")
+	case strings.HasPrefix(cmd, "import machine,"):
+		fmt.Fprintf(&c.in, "OK%s\r\n\x04\x04>", strings.ToLower(s.id))
+	case strings.HasPrefix(cmd, "print(ubinascii."):
+		var addr int
+		if _, err := fmt.Sscanf(cmd, "print(ubinascii.hexlify(uctypes.bytes_at(%d,4096)).decode())\x04", &addr); err != nil {
+			s.t.Fatal(err)
+		}
+		offset := addr - 0x10000000
+		if offset != s.pages*4096%FlashSize {
+			s.t.Fatal("incorrect stock read address")
+		}
+		if s.fault == "unstable" && s.pages == 512 {
+			s.flash[0] ^= 1
+		}
+		fmt.Fprintf(&c.in, "OK%x\r\n\x04\x04>", s.flash[offset:offset+4096])
+		s.pages++
+	case cmd == "machine.bootloader()\x04":
+		s.boot = true
+	case cmd == "TGB?\n":
+		game := fmt.Sprintf(" game=%08x", id)
+		if s.fault == "legacy" {
+			game = ""
+		}
+		if s.fault == "timeout" {
+			break
+		}
+		dirty := "0"
+		if s.fault == "saving" {
+			dirty = "1"
+		}
+		if s.fault == "malformed" {
+			dirty = "0 dirty=1"
+		}
+		fmt.Fprintf(&c.in, "THGB1 %s seq=%d dirty=%s%s stopped=0\r\n", s.id, seq, dirty, game)
+	case cmd == "TGB CHECK\n":
+		fmt.Fprintf(&c.in, "CHECK %08x %08x %d %d %08x\r\n", crc32.ChecksumIEEE(s.flash[:GameEnd]), id, seq, u32(s.flash[MetaOffset+16:]), crc32.ChecksumIEEE(save))
+	case strings.HasPrefix(cmd, "TGB READ "):
+		var i int
+		if _, err := fmt.Sscanf(cmd, "TGB READ %d\n", &i); err != nil {
+			s.t.Fatal(err)
+		}
+		row := bytes.Clone(save[i*256 : (i+1)*256])
+		if s.fault == "checksum" {
+			row[0] ^= 1
+		}
+		if s.fault == "changed" && i == 75 {
+			s.flash[SaveOffset+8]++
+		}
+		fmt.Fprintf(&c.in, "%x\r\n", row)
+	case cmd == "TGB BOOT\n":
+		if s.fault == "busy" {
+			c.in.WriteString("BUSY\n")
+			break
+		}
+		s.boot = true
+		c.in.WriteString("BOOT\n")
+	default:
+		s.t.Fatalf("unexpected command %q", cmd)
+	}
+	return len(b), nil
+}
+
+func (s *simulator) find() Board {
+	s.t.Helper()
+	b, err := s.client.Find()
+	if err != nil || b == nil {
+		s.t.Fatal("discovery failed", err)
+	}
+	return *b
+}
+func ignore(string) {}
+
+func TestInstallAndSaves(t *testing.T) {
+	s := newBoard(t, true)
+	c := s.client
+	stock := bytes.Clone(s.flash)
+	root := t.TempDir()
+	im := testImage(1)
+	if err := c.Flash(s.find(), im, root, ignore); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root, s.id, fmt.Sprintf("%x", sha256.Sum256(stock)))
+	restore, err := uf2(stock, nil)
+	if err != nil || s.pages != 1024 || !bytes.Equal(mustRead(t, path+".bin"), stock) || !bytes.Equal(mustRead(t, path+".uf2"), restore) {
+		t.Fatal("recovery mismatch")
+	}
+	if s.find().HasSave() || !bytes.Equal(s.flash[:GameEnd], im.Data) {
+		t.Fatal("incorrect first install")
+	}
+	before := bytes.Clone(s.flash[:SaveOffset])
+	save := sampleSave()
+	for i := 0; i < 2; i++ {
+		if err := c.Upload(s.find(), save, ignore); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if s.writes != 2 || !bytes.Equal(before, s.flash[:SaveOffset]) {
+		t.Fatal("redundant or out-of-range upload")
+	}
+	dest := filepath.Join(root, "download.sav")
+	if err := c.Download(s.find(), dest, false, ignore); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(mustRead(t, dest), save) {
+		t.Fatal("save changed during download")
+	}
+	if err := c.Download(s.find(), dest, false, ignore); err == nil {
+		t.Fatal("overwrote existing file")
+	}
+	save[10]++
+	if err := c.Upload(s.find(), save, ignore); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Download(s.find(), dest, true, ignore); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(mustRead(t, dest), save) {
+		t.Fatal("save replacement failed")
+	}
+	s.flash[0x1f0100] = 42 // sentinel in second save slot
+	protected := bytes.Clone(s.flash[ROMOffset:])
+	if err := c.Flash(s.find(), testImage(0x505), root, ignore); err != nil {
+		t.Fatal(err)
+	}
+	if s.writes != 4 || !bytes.Equal(protected, s.flash[ROMOffset:]) {
+		t.Fatal("update modified cartridge or save slots")
+	}
+}
+
+func TestAbortBeforeWriting(t *testing.T) {
+	for _, fault := range []string{"unstable", "checksum", "timeout", "malformed", "changed", "busy", "saving", "serial", "duplicate", "existing drive"} {
+		t.Run(fault, func(t *testing.T) {
+			s := newBoard(t, fault == "unstable")
+			b := s.find()
+			s.fault = fault
+			switch fault {
+			case "serial":
+				s.id = "FEDCBA9876543210"
+			case "duplicate":
+				s.client.ports = func() ([]endpoint, error) { return []endpoint{s.ep, s.ep}, nil }
+			case "existing drive":
+				s.client.drives = func() ([]volume, error) { return []volume{{"other", "2"}}, nil }
+			}
+			if err := s.client.Flash(b, testImage(1), t.TempDir(), ignore); err == nil || s.boot || s.writes != 0 {
+				t.Fatal("unsafe operation", err)
+			}
+		})
+	}
+}
+
+func TestRestartVerification(t *testing.T) {
+	for _, fault := range []string{"firmware", "wrong board", "readback", "legacy"} {
+		t.Run(fault, func(t *testing.T) {
+			s := newBoard(t, false)
+			s.fault = fault
+			err := s.client.Flash(s.find(), testImage(5), "", ignore)
+			if s.writes != 1 || (err == nil) != (fault == "legacy") {
+				t.Fatal("unexpected verification result", err)
+			}
+		})
+	}
+}
+
+func TestBootDriveIdentity(t *testing.T) {
+	if !isRP2040("UF2 Bootloader\r\nBoard-ID: RPI-RP2\r\n") || isRP2040("Board-ID: RPI-RP2350") {
+		t.Fatal("boot drive identification failed")
+	}
+	s := newBoard(t, false)
+	n := 0
+	s.client.drives = func() ([]volume, error) {
+		n++
+		return []volume{{filepath.Dir(s.path), fmt.Sprint(n)}}, nil
+	}
+	if s.client.writeUF2([]byte("wrong drive"), ignore) == nil {
+		t.Fatal("drive change not detected")
+	}
+	if _, err := os.Stat(s.path); !os.IsNotExist(err) {
+		t.Fatal("wrote to replacement drive")
+	}
+}

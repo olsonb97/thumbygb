@@ -21,7 +21,8 @@ func bootDrives() ([]volume, error) {
 	for _, v := range all {
 		path := filepath.Join(v.Root, "INFO_UF2.TXT")
 		info, err := os.Lstat(path)
-		if errors.Is(err, os.ErrNotExist) {
+		// Unrelated FAT volumes (e.g. /boot/efi) can be inaccessible.
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, os.ErrPermission) {
 			continue
 		}
 		if err != nil {
@@ -61,6 +62,10 @@ func (c *Client) noDrive() error {
 	return nil
 }
 
+// A full write may be followed by a flush error when the board resets.
+// Keep the error for diagnostics if readback also fails.
+type flushError struct{ error }
+
 func (c *Client) writeUF2(payload []byte, report Progress) error {
 	var found []volume
 	var err error
@@ -94,14 +99,12 @@ func (c *Client) writeUF2(payload []byte, report Progress) error {
 	if err == nil && n != len(payload) {
 		err = io.ErrShortWrite
 	}
-	// A bootloader may disconnect immediately after the final block. Never
-	// treat a successful copy as evidence of a successful flash.
-	if err == nil {
-		err = f.Sync()
-	}
-	closeErr := f.Close()
 	if err != nil {
+		f.Close()
 		return fmt.Errorf("UF2 write failed. Check the device before retrying: %w", err)
 	}
-	return closeErr
+	if err := errors.Join(f.Sync(), f.Close()); err != nil {
+		return &flushError{err}
+	}
+	return nil
 }

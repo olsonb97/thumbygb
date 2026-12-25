@@ -1,6 +1,6 @@
 # Adding a game
 
-A profile pairs an exact cartridge revision with a renderer and save rules. The desktop tool builds a draft without touching a Thumby. Only the English Yellow profile is currently wired into the firmware and Windows app.
+A profile pairs an exact cartridge revision with a renderer and save rules. The desktop tool builds a draft without touching a Thumby. Only the English Yellow profile is currently wired into the firmware and desktop app.
 
 ## Inspect a cartridge
 
@@ -56,8 +56,8 @@ The tool compares every OLED update with a second run that renders all scanlines
 
 1. Move the finished renderer into `profiles/<game>/`. Select its source files and include directory in [CMakeLists.txt](CMakeLists.txt). Build each profile separately and retain size optimization for the renderer.
 2. Set `PROFILE_ROM_CRC` and `THGB_ROM_BYTES` for the exact ROM. Verify the emulator supports its mapper and RAM banking. Keep the game-specific rules outside [machine.c](core/machine.c).
-3. Identify the final save write and distinguish scratch memory from persistent data. Update `profile_write`, `profile_valid` and the corresponding Windows validator. Confirm that an interrupted write leaves the previous slot readable.
-4. Add a [client profile](client/Profile.cs) with its SHA-256, CRC32, length, language, default save filename and validator. Extend the project resources and [cartridge packager](client/Cartridge.cs) to select the right firmware. The current project embeds a single image.
+3. Identify the final save write and distinguish scratch memory from persistent data. Update `profile_write`, `profile_valid` and the corresponding desktop validator. Confirm that an interrupted write leaves the previous slot readable.
+4. Add a [desktop profile](companion/internal/device/image.go) with its SHA-256, CRC32, length, language, default save filename and validator. The cross-platform build currently pins one firmware image in [prepare.py](companion/prepare.py). A second game needs a separate verified firmware resource and a profile-specific selection in the packager. Keep the original compatibility fixtures for Yellow.
 5. Verify both game-switch directions with disposable data. Check button chords, save round trips, same-game updates, restart verification, timing, SRAM use and readability on a physical Thumby before listing support.
 
 | Flash offset | Contents |

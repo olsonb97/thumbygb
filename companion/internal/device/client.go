@@ -187,12 +187,14 @@ func (c *Client) transfer(b Board, t transfer, report Progress) error {
 	}
 	l.Close()
 	l = nil
-	if err = c.writeUF2(payload, report); err != nil {
-		return err
+	writeErr := c.writeUF2(payload, report)
+	var flush *flushError
+	if writeErr != nil && !errors.As(writeErr, &flush) {
+		return writeErr
 	}
 	report("Verifying firmware and save after restart…")
 	if err = c.verify(b.Serial, want, save, report); err != nil {
-		return err
+		return errors.Join(err, writeErr)
 	}
 	switch {
 	case t.image == nil:

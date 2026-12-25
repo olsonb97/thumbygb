@@ -45,9 +45,15 @@ func (l *link) preserveStock(root string, report Progress, sleep func(time.Durat
 	if err := l.send("\r\x01"); err != nil {
 		return "", err
 	}
-	prompt, err := l.until('>')
-	if err != nil || !strings.HasSuffix(prompt, "raw REPL; CTRL-B to exit\r\n") {
-		return "", errors.New("Could not enter the stock console. Restart the Thumby and retry")
+	// An interrupted program can leave a friendly REPL prompt (>>>) first.
+	for attempts := 0; ; attempts++ {
+		prompt, err := l.until('>')
+		if err == nil && strings.HasSuffix(prompt, "raw REPL; CTRL-B to exit\r\n") {
+			break
+		}
+		if err != nil || attempts >= 4 {
+			return "", errors.New("Could not enter the stock console. Restart the Thumby and retry")
+		}
 	}
 	id, err := l.raw("import machine,os,ubinascii,uctypes,gc\nassert 'thumby.cfg' in os.listdir()\ngc.collect()\nprint(ubinascii.hexlify(machine.unique_id()).decode())")
 	if err != nil {
