@@ -20,6 +20,7 @@ if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", VERSION):
     raise SystemExit("Expected a numeric major.minor.patch in wails.json")
 NAME = PROJECT["name"]
 STEM = f"{NAME}-{VERSION}"
+MACOS_MIN = "13.0"  # Match the Go toolchain deployment target.
 TARGETS = {"windows/amd64": "Windows-x64", "linux/amd64": "Linux-x64",
            "darwin/universal": "macOS-Universal"}
 
@@ -54,24 +55,37 @@ def build(target, archive):
             "-clean", "-m", "-skipbindings", "-nosyncgomod"]
     if target.startswith("linux/"):
         args.extend(["-tags", "webkit2_41"])
-    subprocess.run(args, check=True)
+    env = os.environ.copy()
+    if mac:
+        for key in ("CGO_CFLAGS", "CGO_LDFLAGS"):
+            env[key] = (env.get(key, "") + " -mmacosx-version-min=" + MACOS_MIN).strip()
+    subprocess.run(args, env=env, check=True)
+    firmware = Path("firmware.bin").read_bytes()
     folder = Path("build/bin")
     built = folder / executable
     if mac:
         bundle = folder / (NAME + ".app")
         built = bundle / "Contents/MacOS" / executable
         plist = bundle / "Contents/Info.plist"
-        info = plistlib.loads(plist.read_bytes())
+        # Wails starts with a DOCTYPE, which plistlib cannot auto-detect.
+        info = plistlib.loads(plist.read_bytes(), fmt=plistlib.FMT_XML)
         info.update(CFBundleIdentifier="com.olsonb97.thumbygb",
                     CFBundleExecutable=executable, CFBundleShortVersionString=VERSION,
-                    CFBundleVersion=VERSION,
+                    CFBundleVersion=VERSION, LSMinimumSystemVersion=MACOS_MIN,
                     NSRemovableVolumesUsageDescription="Write verified UF2 files to your Thumby boot drive.")
         plist.write_bytes(plistlib.dumps(info))
-        subprocess.run(["lipo", "-verify_arch", "arm64", "x86_64", built], check=True)
+        subprocess.run(["plutil", "-lint", plist], check=True)
         subprocess.run(["codesign", "--force", "--sign", "-", bundle], check=True)
         subprocess.run(["codesign", "--verify", "--strict", bundle], check=True)
-    if built.read_bytes().count(Path("firmware.bin").read_bytes()) < (2 if mac else 1):
-        raise SystemExit("Built companion does not contain the original firmware in each architecture")
+        with tempfile.TemporaryDirectory() as temp:
+            for arch in ("arm64", "x86_64"):
+                binary = Path(temp) / arch
+                subprocess.run(["lipo", built, "-thin", arch, "-output", binary], check=True)
+                if firmware not in binary.read_bytes():
+                    raise SystemExit(f"Missing original firmware in {arch}")
+                print(f"Verified original firmware in {arch}")
+    elif firmware not in built.read_bytes():
+        raise SystemExit("Built companion does not contain the original firmware")
     out = Path("../build/packages").resolve()
     out.mkdir(parents=True, exist_ok=True)
     dest = out / f"{STEM}-{TARGETS[target]}.zip"

@@ -57,7 +57,7 @@ Choose the ZIP for your computer in the [Companion builds](https://github.com/ol
 | Platform | What you need | Recovery folder |
 | --- | --- | --- |
 | Windows x64 | Microsoft Edge WebView2 Runtime and a writable extraction folder | `Recovery` beside the executable |
-| macOS, Apple silicon or Intel | Allow the app to access removable drives | `~/Library/Application Support/ThumbyGB/Recovery` |
+| macOS 13+, Apple silicon or Intel | Allow the app to access removable drives | `~/Library/Application Support/ThumbyGB/Recovery` |
 | Linux x64 | GTK 3, WebKitGTK 4.1, serial port access and USB drive automount | `$XDG_CONFIG_HOME/ThumbyGB/Recovery` or `~/.config/ThumbyGB/Recovery` |
 
 1. Extract the ZIP and open the versioned ThumbyGB app. On Linux, mark the extracted binary executable if your archive manager dropped its permissions.
