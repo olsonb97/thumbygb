@@ -1,0 +1,7 @@
+/build/
+/frontend/node_modules/
+/frontend/wailsjs/
+/frontend/dist/app.js
+/compat/out/
+/*.syso
+/firmware.bin
