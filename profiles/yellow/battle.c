@@ -68,26 +68,53 @@ void yellow_battle_action(void) {
     }
     // Remove the unreadable duplicate HUD from the two corners. Effect
     // sprites in front of the HUD are still part of the action.
-    for (int i = 0; i < 72; i++) {
-        // The fighters occupy x=8..63 and x=96..151. Take both at 2:1,
-        // following the original diagonal through the empty central lane.
-        int x = 8 + i * 2, offset = i < 28 ? 16 : i < 44 ? 44 - i : 0;
-        for (int j = 0; j < 40; j++) {
-            int y = offset + j * 2;
-            const uint8_t *a = g.frame[y], *b = g.frame[y + 1];
+    enum { fighter_width = 32, lane_width = WIDTH - 2 * fighter_width };
+    for (int i = 0; i < WIDTH; i++) {
+        // Keep both fighters proportionate. Spend fewer columns on the
+        // lane between them, where traveling battle effects still pass.
+        int lane = i - fighter_width;
+        int x, next_x, top;
+        int source_height = HEIGHT * 56 / fighter_width;
+        if (i < fighter_width) {
+            x = 8 + i * 56 / fighter_width;
+            next_x = 8 + (i + 1) * 56 / fighter_width;
+            top = 96 - source_height;
+        } else if (lane < lane_width) {
+            x = 64 + lane * 32 / lane_width;
+            next_x = 64 + (lane + 1) * 32 / lane_width;
+            top = (96 - source_height) * (2 * (lane_width - lane) - 1) / (2 * lane_width);
+        } else {
+            int col = lane - lane_width;
+            x = 96 + col * 56 / fighter_width;
+            next_x = 96 + (col + 1) * 56 / fighter_width;
+            top = 0;
+        }
+        int right = next_x - 1;
+        for (int j = 0; j < HEIGHT; j++) {
+            int y = top + j * 56 / fighter_width;
+            int bottom = top + (j + 1) * 56 / fighter_width - 1;
+            const uint8_t *a = g.frame[y], *b = g.frame[bottom];
             // Some moves reverse the Game Boy palette mid-attack.
             bool invert = (a[0] & 3) >= 2;
-            if (((foe && x < 88 && y < 32) || (player && x >= 72 && y >= 55)) &&
-                (a[x] & a[x + 1] & b[x] & b[x + 1] & 32)) {
-                px(i, j, !invert);
-                continue;
-            }
+            bool hud = (foe && x < 88 && y < 32) || (player && x >= 72 && y >= 55);
+            bool hide_hud = hud && (a[x] & a[right] & b[x] & b[right] & 32);
             int mask = invert ? 3 : 0;
-            int p = (a[x] & 3) ^ mask, q = (a[x + 1] & 3) ^ mask;
-            int r = (b[x] & 3) ^ mask, s = (b[x + 1] & 3) ^ mask;
+            int p = (a[x] & 3) ^ mask, q = (a[right] & 3) ^ mask;
+            int r = (b[x] & 3) ^ mask, s = (b[right] & 3) ^ mask;
             int white = yellow_artwork(p, q, r, s, i, j);
             if ((p == 2 || q == 2 || r == 2 || s == 2) && (!p || !q || !r || !s))
                 white = 0;
+            // A lane pixel covers more than two source columns. Keep narrow
+            // effect sprites that fall between the two edge samples.
+            if (hide_hud)
+                white = 1;
+            if (lane >= 0 && lane < lane_width) {
+                for (int col = x + 1; col < right; col++) {
+                    if ((!(a[col] & 32) && (((a[col] & 3) ^ mask) >= 2)) ||
+                        (!(b[col] & 32) && (((b[col] & 3) ^ mask) >= 2)))
+                        white = 0;
+                }
+            }
             px(i, j, white ^ invert);
         }
     }
