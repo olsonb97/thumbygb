@@ -31,20 +31,21 @@ jobs:
           Expand-Archive -LiteralPath $archive -DestinationPath $base
           "PICO_SDK_PATH=$base/pico-sdk" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           "$base/$stem/bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-      - name: Build and hash the firmware
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build and hash the profile firmware bundle
         shell: pwsh
         id: digest
         run: |
-          cmake -S . -B build/firmware -G Ninja -DCMAKE_BUILD_TYPE=Release
+          python companion/firmware.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          cmake --build build/firmware --parallel
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $digest = (Get-FileHash -LiteralPath build/firmware/ThumbyGB.bin).Hash.ToLowerInvariant()
+          $digest = (Get-FileHash -LiteralPath build/firmware-images/sha256.json).Hash.ToLowerInvariant()
           "sha256=$digest" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
       - uses: actions/upload-artifact@v7
         with:
           name: firmware-build-input
-          path: build/firmware/ThumbyGB.bin
+          path: build/firmware-images/
           retention-days: 1
           if-no-files-found: error
 
@@ -92,7 +93,7 @@ jobs:
         run: |
           set -euo pipefail
           go install "github.com/wailsapp/wails/v2/cmd/wails@$(go list -m -f '{{.Version}}' github.com/wailsapp/wails/v2)"
-          python build.py --firmware build/firmware-input/ThumbyGB.bin --firmware-sha256 "$FIRMWARE_SHA256"
+          python build.py --firmware-dir build/firmware-input --firmware-sha256 "$FIRMWARE_SHA256"
           go mod verify
           go test -tags webkit2_41 ./...
           go vet -tags webkit2_41 ./...

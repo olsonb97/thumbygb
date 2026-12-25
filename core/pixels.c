@@ -1,5 +1,28 @@
 #include "pixels.h"
 
+void lcd_clear(bool white) {
+    memset(g.lcd, white ? 255 : 0, sizeof g.lcd);
+    if (g.temporal)
+        memset(g.shades, white ? 255 : 0, sizeof g.shades);
+}
+
+void lcd_invert_byte(unsigned i) {
+    g.lcd[i] ^= 255;
+    if (g.temporal) {
+        g.shades[0][i] ^= 255;
+        g.shades[1][i] ^= 255;
+    }
+}
+
+void lcd_subframes(uint8_t out[3][LCD_BYTES]) {
+    for (unsigned i = 0; i < LCD_BYTES; i++) {
+        uint8_t low = g.shades[0][i], high = g.shades[1][i];
+        out[0][i] = low | high;
+        out[1][i] = high;
+        out[2][i] = low & high;
+    }
+}
+
 static void sample_edges(uint8_t *edges, int out, int span, int center, int limit) {
     int start = center - span / 2;
     if (start < 0)
@@ -29,7 +52,7 @@ void init_field_view(unsigned step, int center_x, int center_y) {
 
 void draw_scaled_field(void) {
     const struct FieldView *v = &g.field;
-    memset(g.lcd, 0, sizeof g.lcd);
+    lcd_clear(false);
     for (int y = 0; y < HEIGHT; y++) {
         int top = v->y[y], bottom = v->y[y + 1];
         for (int x = 0; x < v->width; x++) {
@@ -38,7 +61,9 @@ void draw_scaled_field(void) {
             for (int sy = top; sy < bottom; sy++)
                 for (int sx = left; sx < right; sx++)
                     sum += g.frame[sy][sx] & 3;
-            px(v->left + x, y, 2 * sum < 3 * (right - left) * (bottom - top));
+            int area = (right - left) * (bottom - top);
+            unsigned brightness = g.temporal ? 3 - (sum + area / 2) / area : 0;
+            shade_px(v->left + x, y, 2 * sum < 3 * area, brightness);
         }
     }
 }
@@ -115,7 +140,7 @@ void righttext(int y, const char *str, int tiny, int ink) {
 }
 
 void card(const char *a, const char *b) {
-    memset(g.lcd, 0, sizeof g.lcd);
+    lcd_clear(false);
     text(1, 9, a, 0, 1);
     text(1, 24, b, 1, 1);
 }

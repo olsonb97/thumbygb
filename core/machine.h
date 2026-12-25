@@ -9,6 +9,12 @@ enum { BTN_A = 1, BTN_B = 2, SEL = 4, START = 8, RIGHT = 16, LEFT = 32, UP = 64,
 #endif
 enum { ROM_SIZE = THGB_ROM_BYTES, SAVE_SIZE = 32768, WIDTH = 72, HEIGHT = 40, LCD_BYTES = WIDTH * HEIGHT / 8 };
 
+enum {
+    FIRMWARE_FRAME_SKIP = 1u << 0,
+    FIRMWARE_SOUND = 1u << 2,
+    FIRMWARE_TEMPORAL_GRAY = 1u << 3,
+};
+
 struct FieldView {
     uint8_t x[WIDTH + 1], y[HEIGHT + 1]; // Source boundaries for each OLED pixel.
     uint8_t left, width;
@@ -16,13 +22,14 @@ struct FieldView {
 };
 
 struct Game {
-    uint8_t save[SAVE_SIZE], frame[144][160], lcd[LCD_BYTES], battle_planes[3][LCD_BYTES];
+    uint8_t save[SAVE_SIZE], frame[144][160], lcd[LCD_BYTES], shades[2][LCD_BYTES];
     struct FieldView field;
     unsigned frames, drawn, stamp, dirty;
     uint16_t fault, pc, sp, bank;
     const uint8_t *rom;
     uint8_t *ram, *vram, *io, *oam;
     int ready, view;
+    bool temporal;
     unsigned layout_frame, scene_start, hold_ticks;
 };
 extern struct Game g;

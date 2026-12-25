@@ -1,0 +1,9 @@
+set(PROFILE_SOURCES
+    "${PROFILE_DIR}/battle.c"
+    "${PROFILE_DIR}/field.c"
+    "${PROFILE_DIR}/layout.c"
+    "${PROFILE_DIR}/menus.c"
+    "${PROFILE_DIR}/minigames.c"
+    "${PROFILE_DIR}/render.c"
+    "${PROFILE_DIR}/scenes.c"
+)

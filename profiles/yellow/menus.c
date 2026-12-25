@@ -282,7 +282,7 @@ void yellow_naming(int x, int y) {
             yellow_tile(T(tx, ty), j * 8, 8 + i * 8);
             if (tx == x + 1 && ty == y)
                 for (int a = 0; a < 8; a++)
-                    g.lcd[j * 8 + a + 72 * (1 + i)] ^= 255;
+                    lcd_invert_byte(j * 8 + a + WIDTH * (1 + i));
         }
     yellow_detail(y >= 15 ? ">CASE    START:END" : " CASE    START:END");
 }

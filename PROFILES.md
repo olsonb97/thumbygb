@@ -34,7 +34,8 @@ Start with [Yellow’s layout dispatcher](profiles/yellow/layout.c). Check the c
 - Repaint all 360 bytes on each presentation unless intentionally holding the last page. Check cropped edges, cursor movement, blinking prompts and scene cuts.
 - Keep every scanline until the layouts work. Scanline 143 completes a frame. Include the first frame after each transition when reducing the rendered area. See [Yellow’s hooks](profiles/yellow/profile_hooks.h).
 - Keep the physical button mapping in [input.c](core/input.c). Use `profile_before` for game-specific input behavior.
-- For overworld zoom, define `PROFILE_FIELD_X` and `PROFILE_FIELD_Y` at the player’s screen center in `profile_hooks.h`. Draw the native crop at 100% and call `draw_scaled_field()` when `g.field.scaled` is set. Keep the source rows from `g.field.y[0]` through `g.field.y[HEIGHT] - 1` available on transitions. Other layouts remain independent.
+- Use `shade_px` for artwork where you have the original Game Boy shade. Supply the monochrome fallback and the OLED brightness from 0 (black) to 3 (white). Use `px` for solid text and UI, and `lcd_clear` when replacing a screen.
+- If the profile has settings, define `PROFILE_CONFIGURE` as a function that accepts the packed options word. Yellow decodes overworld zoom there and passes its player anchor to `init_field_view()`. At 100%, draw the native crop. For other steps, call `draw_scaled_field()` and keep its source rows available on transitions.
 
 ## Review a sequence
 
@@ -54,11 +55,13 @@ The tool compares every OLED update with a second run that renders all scanlines
 
 ## Integrate a profile
 
-1. Move the finished renderer into `profiles/<game>/`. Select its source files and include directory in [CMakeLists.txt](CMakeLists.txt). Build each profile separately and retain size optimization for the renderer.
+1. Move the finished renderer into `profiles/<game>/`. Add `firmware.cmake` there to list its C files in `PROFILE_SOURCES`. Use the directory name as the firmware key. The desktop build compiles each registered firmware separately.
 2. Set `PROFILE_ROM_CRC` and `THGB_ROM_BYTES` for the exact ROM. Verify the emulator supports its mapper and RAM banking. Keep the game-specific rules outside [machine.c](core/machine.c).
 3. Identify the final save write and distinguish scratch memory from persistent data. Update `profile_write`, `profile_valid` and the corresponding desktop validator. Confirm that an interrupted write leaves the previous slot readable.
-4. Add a [desktop profile](companion/internal/device/image.go) with its SHA-256, CRC32, length, language, default save filename and validator. The companion currently embeds one firmware image built from this checkout. A second game needs a separate firmware resource and profile-specific selection in the packager. Keep the original compatibility fixtures for Yellow.
-5. Verify both game-switch directions with disposable data. Check button chords, save round trips, same-game updates, restart verification, timing, SRAM use and readability on a physical Thumby before listing support.
+4. Add a [desktop profile](companion/internal/device/profile.go) with the ROM SHA-256, CRC32, length, language, default save filename, validator, and matching firmware key. Mark sound support and declare any sliders with their bounds, step and default. Leave the sliders empty for games without configurable layouts.
+5. Encode the profile settings in bits 8–31 and decode the same values in `PROFILE_CONFIGURE`. The lower byte is shared firmware configuration. The companion handles its sound and grayscale controls and pairs the verified ROM with the profile’s embedded firmware.
+6. Build the companion with `python build.py` from `companion/`. Release builds compile the firmware bundle once and check the hashes before embedding the same binaries in every desktop package.
+7. Verify both game-switch directions with disposable data. Check button chords, save round trips, same-game updates, restart verification, timing, SRAM use and readability on a physical Thumby before listing support.
 
 | Flash offset | Contents |
 | --- | --- |

@@ -1,4 +1,5 @@
 #include "playback.h"
+#include "machine.h"
 #include "pico/stdlib.h"
 #include "hardware/pwm.h"
 #include "hardware/dma.h"
@@ -31,7 +32,7 @@ void playback_silence(void) {
 
 void playback_start(unsigned opts) {
     minigb_apu_audio_init(&apu);
-    if (!(opts & 4))
+    if (!(opts & FIRMWARE_SOUND))
         return;
     chan = dma_claim_unused_channel(true);
     playback_silence();

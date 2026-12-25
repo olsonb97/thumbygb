@@ -7,7 +7,7 @@ void yellow_page(int id) {
     }
     g.view = id;
     g.layout_frame = g.frames;
-    memset(g.lcd, 255, sizeof g.lcd);
+    lcd_clear(true);
 }
 
 static bool extend_scene(void) {
@@ -382,7 +382,7 @@ void draw(void) {
              g.io[0x49] == g.io[0x47]) {
         yellow_page(VIEW_FADE);
         if (g.io[0x47])
-            memset(g.lcd, 0, sizeof g.lcd);
+            lcd_clear(false);
     } else {
         yellow_page(VIEW_ART);
         yellow_wide();

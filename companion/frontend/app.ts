@@ -1,4 +1,13 @@
-interface Game { Label: string; Sound: boolean }
+interface Slider {
+  ID: string; Label: string; Unit: string
+  Min: number; Max: number; Step: number; Default: number
+  MinLabel: string; MaxLabel: string
+}
+interface Game { Label: string; Sound: boolean; Sliders: Slider[] | null }
+interface FlashSettings {
+  Firmware: { Sound: boolean; TemporalGray: boolean }
+  Profile: Record<string, number>
+}
 interface FileChoice { Name: string; Problem: string }
 interface DeviceState { Device: string; Connected: boolean; Ready: boolean; CanDownload: boolean; Revision: number }
 interface Window {
@@ -6,7 +15,7 @@ interface Window {
     Games(): Promise<Game[]>
     Poll(): Promise<DeviceState>
     Choose(index: number, browse: boolean): Promise<FileChoice>
-    Flash(revision: number, zoom: number, sound: boolean): Promise<string>
+    Flash(revision: number, settings: FlashSettings): Promise<string>
     Download(revision: number): Promise<string>
     Upload(revision: number): Promise<string>
   } } }
@@ -17,7 +26,9 @@ const element = <T extends HTMLElement>(id: string) => document.getElementById(i
 const picker = element<HTMLSelectElement>("game")
 const browse = element<HTMLButtonElement>("browse")
 const sound = element<HTMLInputElement>("sound")
-const zoom = element<HTMLInputElement>("zoom")
+const grayscale = element<HTMLSelectElement>("grayscale")
+const profileSettings = element("profile-settings")
+const profileInputs = new Map<string, HTMLInputElement>()
 const flash = element<HTMLButtonElement>("flash")
 const download = element<HTMLButtonElement>("download")
 const upload = element<HTMLButtonElement>("upload")
@@ -35,7 +46,8 @@ function update() {
   picker.disabled = busy || !games.length
   browse.disabled = busy || !game
   sound.disabled = busy || !game?.Sound
-  zoom.disabled = busy
+  grayscale.disabled = busy
+  for (const input of profileInputs.values()) input.disabled = busy
   download.disabled = busy || !deviceState?.CanDownload
   upload.disabled = busy || !deviceState?.Ready
   const valid = !!file?.Name && !file.Problem
@@ -94,6 +106,43 @@ async function perform(action: (revision: number) => Promise<string>) {
   }
 }
 
+function showProfileSettings(game: Game | undefined) {
+  profileInputs.clear()
+  profileSettings.replaceChildren()
+  const sliders = game?.Sliders ?? []
+  profileSettings.hidden = !sliders.length
+  if (!sliders.length) return
+  const heading = document.createElement("h2")
+  heading.textContent = "Game settings"
+  profileSettings.append(heading)
+  for (const slider of sliders) {
+    const row = document.createElement("div")
+    row.className = "setting-row"
+    const label = document.createElement("label")
+    const input = document.createElement("input")
+    const output = document.createElement("output")
+    input.id = "profile-" + slider.ID
+    input.type = "range"
+    input.min = String(slider.Min)
+    input.max = String(slider.Max)
+    input.step = String(slider.Step)
+    input.value = String(slider.Default)
+    label.htmlFor = input.id
+    label.textContent = slider.Label
+    output.htmlFor.add(input.id)
+    const showValue = () => {
+      const value = input.valueAsNumber
+      const endpoint = value === slider.Min ? slider.MinLabel : value === slider.Max ? slider.MaxLabel : ""
+      output.value = endpoint || String(value) + slider.Unit
+    }
+    input.oninput = showValue
+    showValue()
+    row.append(label, output, input)
+    profileSettings.append(row)
+    profileInputs.set(slider.ID, input)
+  }
+}
+
 function choose(rebrowse: boolean) {
   if (!rebrowse) file = undefined
   const index = picker.selectedIndex - 1
@@ -111,13 +160,20 @@ window.addEventListener("DOMContentLoaded", async () => {
     window.runtime.EventsOn("progress", value => { if (busy) message(value) })
     games = await api.Games()
     games.forEach((game, i) => picker.add(new Option(game.Label, String(i))))
-    picker.onchange = () => { sound.checked = false; choose(false) }
-    browse.onclick = () => choose(true)
-    zoom.oninput = () => {
-      const value = zoom.valueAsNumber * 10
-      element("percent").textContent = value === 100 ? "100% (integer)" : value === 0 ? "0% (original)" : value + "%"
+    picker.onchange = () => {
+      const game = games[picker.selectedIndex - 1]
+      if (!game?.Sound) sound.checked = false
+      showProfileSettings(game)
+      choose(false)
     }
-    flash.onclick = () => perform(revision => api.Flash(revision, zoom.valueAsNumber, sound.checked))
+    browse.onclick = () => choose(true)
+    flash.onclick = () => {
+      const settings: FlashSettings = {
+        Firmware: { Sound: sound.checked && !sound.disabled, TemporalGray: grayscale.value === "temporal" },
+        Profile: Object.fromEntries(Array.from(profileInputs, ([id, input]) => [id, input.valueAsNumber])),
+      }
+      void perform(revision => api.Flash(revision, settings))
+    }
     upload.onclick = () => perform(revision => api.Upload(revision))
     download.onclick = () => perform(revision => api.Download(revision))
     update()

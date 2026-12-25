@@ -19,7 +19,6 @@
     <div>
       <label for="game">Game</label>
       <select id="game" disabled><option value="">Choose a game…</option></select>
-      <label class="sound"><input type="checkbox" id="sound" disabled>Enable sound</label>
     </div>
     <div>
       <h2>Game file</h2>
@@ -32,11 +31,20 @@
     <button id="download" title="Save your Thumby progress to this computer" disabled>Download</button>
     <button id="upload" title="Send a save file to your Thumby" disabled>Upload</button>
   </section>
-  <section class="zoom">
-    <label for="zoom">Overworld zoom</label>
-    <input id="zoom" type="range" min="0" max="10" value="10" step="1" title="0% fits the whole scene. 100% shows one pixel per game pixel.">
-    <output for="zoom" id="percent">100% (integer)</output>
-  </section>
+  <div class="settings">
+    <section class="settings-card" aria-labelledby="firmware-heading">
+      <h2 id="firmware-heading">Firmware settings</h2>
+      <label class="sound"><input type="checkbox" id="sound" disabled>Enable sound</label>
+      <div class="grayscale">
+        <label for="grayscale">Grayscale</label>
+        <select id="grayscale">
+          <option value="dithered">Dithered</option>
+          <option value="temporal">Temporal (experimental)</option>
+        </select>
+      </div>
+    </section>
+    <section id="profile-settings" class="settings-card" hidden></section>
+  </div>
   <dl>
     <div><dt>Start</dt><dd>Tap A + B</dd></div>
     <div><dt>Select</dt><dd>Hold A + B</dd></div>

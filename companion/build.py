@@ -11,7 +11,8 @@ import subprocess
 import tempfile
 import zipfile
 
-from prepare import BASE, FIRMWARE_PATH, prepare
+from firmware import BASE, FIRMWARE_DIR, build_firmware
+from prepare import prepare
 
 os.chdir(BASE)
 PROJECT = json.loads(Path("wails.json").read_text(encoding="utf-8"))
@@ -65,16 +66,11 @@ def licenses(target, output):
     output.write_text("\n\n".join(parts), encoding="utf-8")
 
 
-def build(target, firmware_path=None, expected_sha256=None):
-    if firmware_path is None:
-        if not os.environ.get("PICO_SDK_PATH"):
-            raise SystemExit("Set PICO_SDK_PATH to the Pico SDK checkout before building.")
-        subprocess.run([
-            "cmake", "-S", BASE.parent, "-B", FIRMWARE_PATH.parent, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release"
-        ], check=True)
-        subprocess.run(["cmake", "--build", FIRMWARE_PATH.parent, "--parallel"], check=True)
-        firmware_path = FIRMWARE_PATH
-    firmware = prepare(firmware_path, expected_sha256)
+def build(target, firmware_dir=None, expected_sha256=None):
+    if firmware_dir is None:
+        build_firmware()
+        firmware_dir = FIRMWARE_DIR
+    binaries = prepare(firmware_dir, expected_sha256)
     windows, mac = target.startswith("windows/"), target.startswith("darwin/")
     executable = STEM + (".exe" if windows else "")
     args = ["wails", "build", "-platform", target, "-o", executable, "-trimpath",
@@ -87,7 +83,7 @@ def build(target, firmware_path=None, expected_sha256=None):
         for key in ("CGO_CFLAGS", "CGO_LDFLAGS"):
             env[key] = (env.get(key, "") + " -mmacosx-version-min=" + MACOS_MIN).strip()
     subprocess.run(args, env=env, check=True)
-    if Path("firmware.bin").read_bytes() != firmware:
+    if any((Path("firmware") / name).read_bytes() != data for name, data in binaries.items()):
         raise SystemExit("Firmware changed during compilation")
     folder = Path("build/bin")
     built = folder / executable
@@ -109,10 +105,10 @@ def build(target, firmware_path=None, expected_sha256=None):
             for arch in ("arm64", "x86_64"):
                 binary = Path(temp) / arch
                 subprocess.run(["lipo", built, "-thin", arch, "-output", binary], check=True)
-                if firmware not in binary.read_bytes():
-                    raise SystemExit(f"Missing built firmware in {arch}")
+                if any(data not in binary.read_bytes() for data in binaries.values()):
+                    raise SystemExit(f"Missing profile firmware in {arch}")
                 print(f"Verified firmware in {arch}")
-    elif firmware not in built.read_bytes():
+    elif any(data not in built.read_bytes() for data in binaries.values()):
         raise SystemExit("Built companion does not contain the firmware built from this checkout")
     out = Path("../build/packages").resolve()
     out.mkdir(parents=True, exist_ok=True)
@@ -152,9 +148,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--target", choices=TARGETS,
                         default="darwin/universal" if host == "darwin" else host+"/amd64")
-    parser.add_argument("--firmware", type=Path, help="Use a firmware binary already built from this checkout")
-    parser.add_argument("--firmware-sha256", help="Expected SHA-256 for a supplied firmware binary")
+    parser.add_argument("--firmware-dir", type=Path, help="Use a verified bundle already built from this checkout")
+    parser.add_argument("--firmware-sha256", help="Expected SHA-256 of the supplied bundle manifest")
     args = parser.parse_args()
-    if (args.firmware is None) != (args.firmware_sha256 is None):
-        parser.error("--firmware and --firmware-sha256 must be used together")
-    build(args.target, args.firmware, args.firmware_sha256)
+    if (args.firmware_dir is None) != (args.firmware_sha256 is None):
+        parser.error("--firmware-dir and --firmware-sha256 must be used together")
+    build(args.target, args.firmware_dir, args.firmware_sha256)

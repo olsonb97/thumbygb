@@ -105,7 +105,7 @@ void yellow_beach(void) {
                 int v = g.frame[sy][sx] & 3;
                 if (v < 2)
                     continue;
-                px(24 + i, base - 24 + j, v == 2 && ((i + j) & 1));
+                shade_px(24 + i, base - 24 + j, v == 2 && ((i + j) & 1), 3 - v);
             }
     } else if (W(0xc5d2) == 3)
         text(21, 12, "CRASH", 0, 0);

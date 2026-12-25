@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"hash/crc32"
 	"io"
+	"io/fs"
 	"os"
 )
 
@@ -19,32 +20,7 @@ const (
 	SaveOffset = 0x1e0000
 	FlashSize  = 0x200000
 	SaveSize   = 32768
-	MaxZoom    = 10
 )
-
-type Profile struct {
-	ID                                uint32
-	Title, Language, SaveName, Digest string
-	Size                              int
-	Sound                             bool
-	Valid                             func([]byte) bool
-}
-
-var Profiles = []*Profile{{
-	ID: 0x7d527d62, Title: "Pokémon Yellow", Language: "English", SaveName: "Pokemon Yellow.sav",
-	Size: 0x100000, Sound: true,
-	Digest: "8cbaa499397e4f1a679c992ea9382a2dd7942ab398b48c19829c2d9529de47bf",
-	Valid:  validYellow,
-}}
-
-func profile(id uint32) *Profile {
-	for _, game := range Profiles {
-		if game.ID == id {
-			return game
-		}
-	}
-	return nil
-}
 
 func validYellow(data []byte) bool {
 	if len(data) != SaveSize || data[0x2f2c] > 6 || !bytes.Contains(data[0x2598:0x2598+11], []byte{80}) {
@@ -120,17 +96,21 @@ type Image struct {
 	Options uint32
 }
 
-func (g *Profile) Package(firmware []byte, path string, zoom int, sound bool) (*Image, error) {
+func (g *Profile) Package(bundle fs.FS, path string, settings Settings) (*Image, error) {
+	options, _, err := g.settings(settings)
+	if err != nil {
+		return nil, err
+	}
+	firmware, err := g.readFirmware(bundle)
+	if err != nil {
+		return nil, err
+	}
 	rom, err := g.ReadROM(path)
 	if err != nil {
 		return nil, err
 	}
-	if len(firmware) == 0 || len(firmware) >= MetaOffset || len(rom) > GameEnd-ROMOffset || zoom < 0 || zoom > MaxZoom || sound && !g.Sound {
-		return nil, errors.New("invalid firmware or cartridge settings")
-	}
-	options := uint32(1 | (MaxZoom-zoom)<<8)
-	if sound {
-		options |= 4
+	if len(rom) > GameEnd-ROMOffset {
+		return nil, errors.New("cartridge exceeds flash space")
 	}
 	image := bytes.Repeat([]byte{255}, GameEnd)
 	copy(image, firmware)

@@ -63,10 +63,10 @@ int machine_init(const uint8_t *rom, const uint8_t *save, unsigned options) {
     if (r)
         return r;
     gb_init_lcd(&chip, line);
-    chip.direct.frame_skip = options & 1;
-#ifdef PROFILE_FIELD_X
-    unsigned zoom_out = (options >> 8) & 15;
-    init_field_view(zoom_out <= 10 ? 10 - zoom_out : 10, PROFILE_FIELD_X, PROFILE_FIELD_Y);
+    chip.direct.frame_skip = (options & FIRMWARE_FRAME_SKIP) != 0;
+    g.temporal = (options & FIRMWARE_TEMPORAL_GRAY) != 0;
+#ifdef PROFILE_CONFIGURE
+    PROFILE_CONFIGURE(options);
 #endif
     g.ram = chip.wram;
     g.vram = chip.vram;

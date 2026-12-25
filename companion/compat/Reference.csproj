@@ -5,6 +5,6 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../client/Cartridge.cs;../../client/FirmwareImage.cs;../../client/Profile.cs" />
-    <EmbeddedResource Include="../firmware.bin" LogicalName="firmware.bin" />
+    <EmbeddedResource Include="../firmware/yellow.bin" LogicalName="firmware.bin" />
   </ItemGroup>
 </Project>

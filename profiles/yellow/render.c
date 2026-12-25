@@ -75,15 +75,20 @@ char yellow_letter(unsigned t) {
 
 void yellow_crop(int x, int y, int w, int h, int ox, int oy) {
     for (int j = 0; j < h; j++)
-        for (int i = 0; i < w; i++)
-            px(ox + i, oy + j, (g.frame[y + j][x + i] & 3) < 2);
+        for (int i = 0; i < w; i++) {
+            unsigned shade = g.frame[y + j][x + i] & 3;
+            shade_px(ox + i, oy + j, shade < 2, 3 - shade);
+        }
 }
 
 void yellow_tile(int id, int x, int y) {
     const uint8_t *p = g.vram + 4096 + (int8_t)id * 16;
     for (int j = 0; j < 8; j++)
-        for (int i = 0; i < 8; i++)
-            px(x + i, y + j, !(p[j * 2 + 1] & (128 >> i)));
+        for (int i = 0; i < 8; i++) {
+            unsigned mask = 128u >> i;
+            unsigned shade = !!(p[j * 2] & mask) + 2 * !!(p[j * 2 + 1] & mask);
+            shade_px(x + i, y + j, shade < 2, 3 - shade);
+        }
 }
 
 int yellow_waiting_at(int pc) {
@@ -103,7 +108,8 @@ void yellow_sample_window(int x, int y, int w, int h, int ox, int oy, unsigned o
         for (unsigned i = 0, u = x << 8; i < outw; i++, u += dx) {
             int l = (u + dx / 4) >> 8, r = (u + 3 * dx / 4) >> 8;
             int sum = (a[l] & 3) + (a[r] & 3) + (b[l] & 3) + (b[r] & 3);
-            px(ox + i, oy + j, cutoff ? sum < cutoff : yellow_artwork(a[l], a[r], b[l], b[r], i, j));
+            bool white = cutoff ? sum < cutoff : yellow_artwork(a[l], a[r], b[l], b[r], i, j);
+            shade_px(ox + i, oy + j, white, 3 - (sum + 2) / 4);
         }
     }
 }

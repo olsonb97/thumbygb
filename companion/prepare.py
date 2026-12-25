@@ -1,23 +1,19 @@
 """Prepare the local firmware and icons for the desktop companion."""
-import hashlib
-from pathlib import Path
 import shutil
 import struct
-import sys
 
-BASE = Path(__file__).resolve().parent
-FIRMWARE_PATH = BASE.parent / "build" / "firmware" / "ThumbyGB.bin"
+from firmware import BASE, FIRMWARE_DIR, read_firmware
 
 
-def prepare(firmware_path=FIRMWARE_PATH, expected_sha256=None):
-    firmware = Path(firmware_path).read_bytes()
-    if not 256 < len(firmware) < 0x70000:
-        raise SystemExit("The RP2040 firmware must fit before the cartridge metadata.")
-    digest = hashlib.sha256(firmware).hexdigest()
-    if expected_sha256 is not None and digest != expected_sha256.lower():
-        raise SystemExit("The supplied firmware does not match its expected SHA-256.")
-    (BASE / "firmware.bin").write_bytes(firmware)
-    print("Prepared firmware.bin", digest)
+def prepare(firmware_dir=FIRMWARE_DIR, expected_sha256=None):
+    binaries = read_firmware(firmware_dir, expected_sha256)
+    destination = BASE / "firmware"
+    destination.mkdir(exist_ok=True)
+    for existing in destination.glob("*.bin"):
+        if existing.name not in binaries:
+            existing.unlink()
+    for name, data in binaries.items():
+        (destination / name).write_bytes(data)
 
     # Reuse the original Windows icon, including its embedded 256px PNG.
     icon = BASE.parent / "client" / "ThumbyGB.ico"
@@ -29,9 +25,9 @@ def prepare(firmware_path=FIRMWARE_PATH, expected_sha256=None):
         width, height, size, start = struct.unpack_from("<BB6xII", ico, 6 + 16 * index)
         if width == height == 0 and ico[start:start+4] == b"\x89PNG":
             (build / "appicon.png").write_bytes(ico[start:start+size])
-            return firmware
+            return binaries
     raise SystemExit("Missing 256px PNG in the companion icon.")
 
 
 if __name__ == "__main__":
-    prepare(*sys.argv[1:])
+    prepare()

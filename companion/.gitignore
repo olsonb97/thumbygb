@@ -4,5 +4,6 @@
 /frontend/dist/app.js
 /compat/out/
 /*.syso
+/firmware/
 /firmware.bin
 /frontend/package.json.md5

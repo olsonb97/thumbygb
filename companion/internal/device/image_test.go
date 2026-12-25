@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"testing/fstest"
 )
 
 func mustRead(t *testing.T, path string) []byte {
@@ -49,7 +50,8 @@ func TestLegacyParity(t *testing.T) {
 		t.Fatal("Game profile differs from the Windows release")
 	}
 	game.Digest = fmt.Sprintf("%x", sha256.Sum256(read("sample.dat")))
-	fw := mustRead(t, "../../firmware.bin")
+	fw := mustRead(t, "../../firmware/yellow.bin")
+	bundle := fstest.MapFS{"yellow.bin": {Data: fw}}
 	save := read("save.dat")
 	verdicts := read("save-verdicts.dat")
 	if len(verdicts) != SaveSize || !game.Valid(save) {
@@ -63,10 +65,10 @@ func TestLegacyParity(t *testing.T) {
 		save[i] ^= 1
 	}
 	t.Logf("Profile and %d save mutations match C#", len(verdicts))
-	for zoom := 0; zoom <= MaxZoom; zoom++ {
+	for zoom := 0; zoom <= 10; zoom++ {
 		for sound := 0; sound < 2; sound++ {
 			name := fmt.Sprintf("%d-%d", zoom, sound)
-			im, e := game.Package(fw, filepath.Join(dir, "sample.dat"), zoom, sound == 1)
+			im, e := game.Package(bundle, filepath.Join(dir, "sample.dat"), Settings{Firmware: FirmwareSettings{Sound: sound == 1}, Profile: map[string]int{"overworldZoom": zoom * 10}})
 			if e != nil {
 				t.Fatal(e)
 			}

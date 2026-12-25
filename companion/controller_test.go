@@ -93,7 +93,7 @@ func TestTargetChangeWhilePolling(t *testing.T) {
 	if _, err := a.Upload(state.Revision); !errors.Is(err, errDeviceChanged) {
 		t.Fatal(err)
 	}
-	if _, err := a.Flash(state.Revision, 10, false); !errors.Is(err, errDeviceChanged) {
+	if _, err := a.Flash(state.Revision, testSettings(100, false)); !errors.Is(err, errDeviceChanged) {
 		t.Fatal(err)
 	}
 	if _, err := a.Download(state.Revision); !errors.Is(err, errDeviceChanged) {
@@ -158,6 +158,13 @@ func TestSaveDialogsWithoutROM(t *testing.T) {
 	}
 }
 
+func testSettings(zoom int, sound bool) device.Settings {
+	return device.Settings{
+		Firmware: device.FirmwareSettings{Sound: sound},
+		Profile:  map[string]int{"overworldZoom": zoom},
+	}
+}
+
 func TestROMAndConfirmation(t *testing.T) {
 	a, c, d := setup(t)
 	if len(a.Games()) == 0 {
@@ -176,7 +183,7 @@ func TestROMAndConfirmation(t *testing.T) {
 	if err != nil || choice.Name != "wrong.gb" || choice.Problem == "" || a.game != nil || a.path != "" {
 		t.Fatal("invalid ROM must show its filename and clear the previous selection", choice, err)
 	}
-	if _, err := a.Flash(state.Revision, 10, false); err == nil || c.image != nil {
+	if _, err := a.Flash(state.Revision, testSettings(100, false)); err == nil || c.image != nil {
 		t.Fatal("rejected ROM enabled flashing")
 	}
 	// A private test profile never enters the production list.
@@ -185,28 +192,31 @@ func TestROMAndConfirmation(t *testing.T) {
 	a.game, a.path = &game, d.open
 	c.board.Game = &game
 	state, _ = a.Poll()
-	if _, err := a.Flash(state.Revision, 11, true); err == nil {
+	if _, err := a.Flash(state.Revision, testSettings(110, true)); err == nil {
 		t.Fatal("zoom out of range")
 	}
-	if _, err := a.Flash(state.Revision, 5, true); err != nil || c.image != nil {
+	if _, err := a.Flash(state.Revision, testSettings(50, true)); err != nil || c.image != nil {
 		t.Fatal("cancelled flash", err)
 	}
 	d.choice = "Yes"
 	if err := os.WriteFile(a.path, []byte("changed"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := a.Flash(state.Revision, 5, true); err == nil || c.image != nil {
+	if _, err := a.Flash(state.Revision, testSettings(50, true)); err == nil || c.image != nil {
 		t.Fatal("stale cartridge accepted")
 	}
 	if err := os.WriteFile(a.path, make([]byte, game.Size), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if msg, err := a.Flash(state.Revision, 5, true); err != nil || msg != "Verified" || c.image == nil || c.image.Options != 0x505 {
+	if msg, err := a.Flash(state.Revision, testSettings(50, true)); err != nil || msg != "Verified" || c.image == nil || c.image.Options != 0x505 {
 		t.Fatal(msg, err)
 	}
 }
 
 func TestPackagedAssets(t *testing.T) {
+	if err := device.CheckFirmwareBundle(firmwareBundle()); err != nil {
+		t.Fatal(err)
+	}
 	files, err := frontend.ReadDir("frontend/dist")
 	if err != nil || len(files) != 3 {
 		t.Fatal(files, err)

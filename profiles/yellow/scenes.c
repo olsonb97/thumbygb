@@ -26,7 +26,7 @@ static void film(int x, int y, int unit, int scene) {
                 // for dark grey. No temporal dither on the 30 Hz display.
                 white = yellow_artwork(p, q, s, t, i, j);
             }
-            px(i, j, white);
+            shade_px(i, j, white, 3 - (shade + 2) / 4);
         }
     }
 }
@@ -183,7 +183,7 @@ void yellow_transition(void) {
             }
         if (!(g.io[0x40] & 2) || i == 160) {
             if (g.io[0x47] & 2)
-                memset(g.lcd, 0, sizeof g.lcd);
+                lcd_clear(false);
             return;
         }
     }

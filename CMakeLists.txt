@@ -6,15 +6,12 @@ include("$ENV{PICO_SDK_PATH}/external/pico_sdk_import.cmake")
 project(ThumbyGB C CXX ASM)
 pico_sdk_init()
 
-set(YELLOW_SOURCES
-    profiles/yellow/battle.c
-    profiles/yellow/field.c
-    profiles/yellow/layout.c
-    profiles/yellow/menus.c
-    profiles/yellow/minigames.c
-    profiles/yellow/render.c
-    profiles/yellow/scenes.c
-)
+set(THUMBY_PROFILE yellow CACHE STRING "Game profile to build")
+set(PROFILE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/profiles/${THUMBY_PROFILE}")
+if(NOT THUMBY_PROFILE MATCHES "^[a-z][a-z0-9_-]*$" OR NOT EXISTS "${PROFILE_DIR}/firmware.cmake")
+    message(FATAL_ERROR "Unknown ThumbyGB profile: ${THUMBY_PROFILE}")
+endif()
+include("${PROFILE_DIR}/firmware.cmake")
 
 add_executable(ThumbyGB
     core/input.c
@@ -24,9 +21,9 @@ add_executable(ThumbyGB
     device/display.c
     device/playback.c
     vendor/minigb_apu.c
-    ${YELLOW_SOURCES}
+    ${PROFILE_SOURCES}
 )
-target_include_directories(ThumbyGB PRIVATE core device profiles/yellow vendor)
+target_include_directories(ThumbyGB PRIVATE core device "${PROFILE_DIR}" vendor)
 target_link_libraries(ThumbyGB PRIVATE
     pico_stdlib pico_multicore pico_unique_id hardware_dma hardware_flash hardware_pwm hardware_spi hardware_sync
 )
@@ -42,7 +39,7 @@ target_compile_definitions(ThumbyGB PRIVATE
 
 # The renderer shares SRAM with the emulator, guest memory and audio buffers.
 target_compile_options(ThumbyGB PRIVATE -O3)
-set_source_files_properties(core/pixels.c ${YELLOW_SOURCES} PROPERTIES COMPILE_OPTIONS "-Os")
+set_source_files_properties(core/pixels.c ${PROFILE_SOURCES} PROPERTIES COMPILE_OPTIONS "-Os")
 pico_set_binary_type(ThumbyGB copy_to_ram)
 pico_enable_stdio_usb(ThumbyGB 1)
 pico_enable_stdio_uart(ThumbyGB 0)

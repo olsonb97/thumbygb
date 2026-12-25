@@ -53,8 +53,9 @@ type App struct {
 }
 
 type Game struct {
-	Label string
-	Sound bool
+	Label   string
+	Sound   bool
+	Sliders []device.Slider
 }
 type State struct {
 	Device                        string
@@ -99,7 +100,7 @@ func (a *App) end() {
 func (a *App) Games() []Game {
 	var games []Game
 	for _, g := range device.Profiles {
-		games = append(games, Game{g.Title + "  ·  " + g.Language, g.Sound})
+		games = append(games, Game{Label: g.Title + "  ·  " + g.Language, Sound: g.Sound, Sliders: g.Sliders})
 	}
 	return games
 }
@@ -196,7 +197,7 @@ const restart = "\n\nThe Thumby will restart. Unsaved progress will be lost. Kee
 
 var errDeviceChanged = errors.New("device or save changed since the last check. Review the connected Thumby and retry")
 
-func (a *App) Flash(revision, zoom int, sound bool) (string, error) {
+func (a *App) Flash(revision int, settings device.Settings) (string, error) {
 	if !a.begin(false) {
 		return "", errBusy
 	}
@@ -207,8 +208,9 @@ func (a *App) Flash(revision, zoom int, sound bool) (string, error) {
 	if a.game == nil || a.board == nil || (!a.board.Stock && !a.board.Ready()) {
 		return "", errors.New("connect a ready Thumby and choose a game file")
 	}
-	if zoom < 0 || zoom > device.MaxZoom || sound && !a.game.Sound {
-		return "", errors.New("invalid game settings")
+	details, err := a.game.SettingsSummary(settings)
+	if err != nil {
+		return "", err
 	}
 	b := *a.board
 	var root string
@@ -219,11 +221,7 @@ func (a *App) Flash(revision, zoom int, sound bool) (string, error) {
 			return "", err
 		}
 	}
-	audio := "off"
-	if sound {
-		audio = "on"
-	}
-	msg := fmt.Sprintf("Install %s with %d%% overworld zoom and sound %s?", a.game.Title, zoom*10, audio)
+	msg := fmt.Sprintf("Install %s?\n\n%s", a.game.Title, strings.Join(details, "\n"))
 	switch {
 	case b.Stock:
 		msg += "\nThe original firmware will be backed up and replaced. Keep the backup in " + root + "."
@@ -237,7 +235,7 @@ func (a *App) Flash(revision, zoom int, sound bool) (string, error) {
 		return "", err
 	}
 	// Re-read and validate after the dialog, even when the same file was already checked.
-	im, err := a.game.Package(firmware, a.path, zoom, sound)
+	im, err := a.game.Package(firmwareBundle(), a.path, settings)
 	if err != nil {
 		return "", err
 	}

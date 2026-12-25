@@ -27,8 +27,10 @@ void yellow_alert(void) {
         for (int j = 0; j < 8; j++)
             for (int i = 0; i < 8; i++) {
                 int color = ((p[2 * j] >> (7 - i)) & 1) | (((p[2 * j + 1] >> (7 - i)) & 1) << 1);
-                if (color)
-                    px(x + 8 * (k % 2) + i, y + 8 * (k / 2) + j, !(palette & (2 << (2 * color))));
+                if (color) {
+                    unsigned shade = (palette >> (2 * color)) & 3;
+                    shade_px(x + 8 * (k % 2) + i, y + 8 * (k / 2) + j, shade < 2, 3 - shade);
+                }
             }
     }
 }
@@ -170,7 +172,7 @@ void yellow_field_crop(void) {
     if ((W(0xd35d) == 82 || W(0xd35d) == 232) && g.io[0x47] == 0xfe) {
         // Keep Rock Tunnel's thin highlights and the player visible before Flash.
         const struct FieldView *v = &g.field;
-        memset(g.lcd, 0, sizeof g.lcd);
+        lcd_clear(false);
         for (int y = 0; y < HEIGHT; y++)
             for (int x = 0; x < v->width; x++) {
                 bool lit = false;

@@ -2,15 +2,29 @@
 #include "machine.h"
 #include <string.h>
 
-static inline void px(int x, int y, int white) {
+static inline void pixel_bit(uint8_t *byte, uint8_t mask, bool on) {
+    *byte = on ? *byte | mask : *byte & ~mask;
+}
+
+static inline void shade_px(int x, int y, bool white, unsigned brightness) {
     if ((unsigned)x >= WIDTH || (unsigned)y >= HEIGHT)
         return;
-    uint8_t *a = g.lcd + (y >> 3) * WIDTH + x, bit = (1u << (y & 7));
-    if (white)
-        *a |= bit;
-    else
-        *a &= ~bit;
+    unsigned i = (y >> 3) * WIDTH + x;
+    uint8_t bit = 1u << (y & 7);
+    pixel_bit(&g.lcd[i], bit, white);
+    if (g.temporal) {
+        pixel_bit(&g.shades[0][i], bit, brightness & 1);
+        pixel_bit(&g.shades[1][i], bit, brightness & 2);
+    }
 }
+
+static inline void px(int x, int y, bool white) {
+    shade_px(x, y, white, white ? 3 : 0);
+}
+
+void lcd_clear(bool white);
+void lcd_invert_byte(unsigned i);
+void lcd_subframes(uint8_t out[3][LCD_BYTES]);
 
 void rect(int x, int y, int w, int h, int color);
 int text(int x, int y, const char *s, int tiny, int ink);

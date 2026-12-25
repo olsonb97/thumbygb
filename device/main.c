@@ -28,7 +28,13 @@ static unsigned keys(void) {
     return k;
 }
 
-static bool temporal = true;
+static uint8_t subframes[3][LCD_BYTES];
+
+static void show_game(void) {
+    if (g.temporal)
+        lcd_subframes(subframes);
+    display_show(g.lcd, g.temporal ? &subframes[0][0] : NULL);
+}
 
 static void hardware(void) {
     for (int i = 0; i < 8; i++)
@@ -131,49 +137,6 @@ static void usb(void) {
     }
 }
 
-static void grayscale_demo(void) {
-    unsigned previous = 0;
-    while (true) {
-        memset(g.lcd, 0, sizeof g.lcd);
-        text(2, 2, temporal ? "TEMPORAL GRAY" : "DITHERED GRAY", 1, 1);
-        text(2, 32, "A TOGGLE B PLAY", 1, 1);
-        for (int x = 0; x < WIDTH; x++) {
-            unsigned brightness = x / (WIDTH / 4);
-            for (int y = 14; y < 26; y++)
-                px(x, y, ((x + 2 * y) & 3) < brightness + (brightness == 3));
-        }
-        for (unsigned phase = 0; phase < 3; phase++) {
-            memcpy(g.battle_planes[phase], g.lcd, sizeof g.lcd);
-            for (int x = 0; x < WIDTH; x++) {
-                uint8_t fill = x / (WIDTH / 4) > phase ? 0xff : 0;
-                g.battle_planes[phase][1 * WIDTH + x] |= fill & 0xc0;
-                g.battle_planes[phase][2 * WIDTH + x] = fill;
-                g.battle_planes[phase][3 * WIDTH + x] = fill & 0x03;
-                if (!fill)
-                    g.battle_planes[phase][1 * WIDTH + x] &= 0x3f;
-            }
-        }
-        display_show(g.lcd, temporal ? &g.battle_planes[0][0] : NULL);
-        unsigned pressed;
-        do {
-            if (stdio_usb_connected())
-                usb();
-            sleep_ms(10);
-            pressed = keys();
-            if ((pressed & ~previous) & BTN_B) {
-                while (keys() & (BTN_A | BTN_B))
-                    sleep_ms(10);
-                return;
-            }
-            if ((pressed & ~previous) & BTN_A)
-                break;
-            previous = pressed;
-        } while (true);
-        previous = pressed;
-        temporal = !temporal;
-    }
-}
-
 int main(void) {
     stdio_init_all();
     hardware();
@@ -194,7 +157,6 @@ int main(void) {
         (*(const uint32_t *)PAGE(0) != 0xffffffffu || *(const uint32_t *)PAGE(1) != 0xffffffffu))
         fail("SAVE RECOVERY");
     if (!halted) {
-        grayscale_demo();
         playback_start(opts);
     }
     const uint8_t *save = active >= 0 ? PAGE(active) + 4096 : NULL;
@@ -218,7 +180,7 @@ int main(void) {
         }
         playback_frame();
         if (g.ready)
-            display_show(g.lcd, temporal && g.view == VIEW_BATTLE ? &g.battle_planes[0][0] : NULL);
+            show_game();
         if (g.dirty && g.frames - g.stamp >= 3 && valid_save(g.save)) {
             if (!store_save()) {
                 fail("SAVE ERROR");

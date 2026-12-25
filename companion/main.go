@@ -6,6 +6,8 @@ import (
 	"io/fs"
 	"log"
 
+	"github.com/olsonb97/thumbygb/companion/internal/device"
+
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/options"
 	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
@@ -17,8 +19,8 @@ import (
 //go:embed frontend/dist/index.html frontend/dist/style.css frontend/dist/app.js
 var frontend embed.FS
 
-//go:embed firmware.bin
-var firmware []byte
+//go:embed firmware/*.bin
+var firmwareFiles embed.FS
 
 //go:embed wails.json
 var config []byte
@@ -36,14 +38,25 @@ func title() string {
 	return project.Info.ProductName + " " + project.Info.ProductVersion
 }
 
+func firmwareBundle() fs.FS {
+	bundle, err := fs.Sub(firmwareFiles, "firmware")
+	if err != nil {
+		panic(err)
+	}
+	return bundle
+}
+
 func main() {
+	if err := device.CheckFirmwareBundle(firmwareBundle()); err != nil {
+		log.Fatal(err)
+	}
 	assets, err := fs.Sub(frontend, "frontend/dist")
 	if err != nil {
 		log.Fatal(err)
 	}
 	app := newApp()
 	err = wails.Run(&options.App{
-		Title: title(), Width: 716, Height: 598, MinWidth: 575, MinHeight: 505,
+		Title: title(), Width: 716, Height: 650, MinWidth: 575, MinHeight: 540,
 		BackgroundColour:   options.NewRGB(240, 244, 246),
 		AssetServer:        &assetserver.Options{Assets: assets},
 		OnStartup:          app.startup,

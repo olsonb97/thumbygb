@@ -71,15 +71,10 @@ static void battle_pixel(int x, int y, int ink, bool invert) {
         {0, 8, 2, 10}, {12, 4, 14, 6},
         {3, 11, 1, 9}, {15, 7, 13, 5},
     };
-    px(x, y, (ink <= 4 * thresholds[y & 3][x & 3]) ^ invert);
     unsigned brightness = 3 - (ink * 3 + 32) / 64;
     if (invert)
         brightness = 3 - brightness;
-    unsigned idx = x + WIDTH * (y >> 3), mask = 1u << (y & 7);
-    for (unsigned phase = 0; phase < 3; phase++) {
-        uint8_t *pixel = &g.battle_planes[phase][idx];
-        *pixel = brightness > phase ? *pixel | mask : *pixel & ~mask;
-    }
+    shade_px(x, y, (ink <= 4 * thresholds[y & 3][x & 3]) ^ invert, brightness);
 }
 
 static bool battle_entering(void) {
@@ -111,17 +106,36 @@ static int entrance_ink(int x, int right, int y, int bottom, bool player, int ma
                       entrance_shade(x, bottom, player, mask), entrance_shade(right, bottom, player, mask));
 }
 
+enum {
+    fighter_width = 34,
+    lane_width = WIDTH - 2 * fighter_width,
+    foe_column = WIDTH - fighter_width,
+    sprite_width = 56,
+    source_height = HEIGHT * sprite_width / fighter_width,
+    player_top = 96 - source_height,
+};
+
+static int battle_edge(int i) {
+    return i * sprite_width / fighter_width;
+}
+
+static int foe_edge(int i) {
+    // Offset by a whole number of sprite widths so division rounds down
+    // on both sides of the foe's anchor.
+    return 96 + battle_edge(i - foe_column + 2 * fighter_width) - 2 * sprite_width;
+}
+
 static void battle_entrance(void) {
     // The Game Boy slides two layers horizontally. Anchor each one to
     // its final position so the middle of the screen cannot bend the motion.
     bool invert = (g.io[0x47] & 3) >= 2;
     int mask = invert ? 3 : 0;
     for (int y = 0; y < HEIGHT; y++) {
-        int top = y * 7 / 4, bottom = (y + 1) * 7 / 4 - 1;
+        int top = battle_edge(y), bottom = battle_edge(y + 1) - 1;
         for (int x = 0; x < WIDTH; x++) {
-            int left = x * 7 / 4, right = (x + 1) * 7 / 4 - 1;
-            int foe = entrance_ink(left + 26, right + 26, top, bottom, false, mask);
-            int player = entrance_ink(left + 8, right + 8, top + 26, bottom + 26, true, mask);
+            int foe = entrance_ink(foe_edge(x), foe_edge(x + 1) - 1, top, bottom, false, mask);
+            int player = entrance_ink(8 + battle_edge(x), 7 + battle_edge(x + 1),
+                                      top + player_top, bottom + player_top, true, mask);
             battle_pixel(x, y, foe > player ? foe : player, invert);
         }
     }
@@ -144,31 +158,28 @@ void yellow_battle_action(void) {
     }
     // Remove the unreadable duplicate HUD from the two corners. Effect
     // sprites in front of the HUD are still part of the action.
-    enum { fighter_width = 32, lane_width = WIDTH - 2 * fighter_width };
     for (int i = 0; i < WIDTH; i++) {
         // Keep both fighters proportionate. Spend fewer columns on the
         // lane between them, where traveling battle effects still pass.
         int lane = i - fighter_width;
         int x, next_x, top;
-        int source_height = HEIGHT * 56 / fighter_width;
         if (i < fighter_width) {
-            x = 8 + i * 56 / fighter_width;
-            next_x = 8 + (i + 1) * 56 / fighter_width;
-            top = 96 - source_height;
+            x = 8 + battle_edge(i);
+            next_x = 8 + battle_edge(i + 1);
+            top = player_top;
         } else if (lane < lane_width) {
             x = 64 + lane * 32 / lane_width;
             next_x = 64 + (lane + 1) * 32 / lane_width;
-            top = (96 - source_height) * (2 * (lane_width - lane) - 1) / (2 * lane_width);
+            top = player_top * (2 * (lane_width - lane) - 1) / (2 * lane_width);
         } else {
-            int col = lane - lane_width;
-            x = 96 + col * 56 / fighter_width;
-            next_x = 96 + (col + 1) * 56 / fighter_width;
+            x = foe_edge(i);
+            next_x = foe_edge(i + 1);
             top = 0;
         }
         int right = next_x - 1;
         for (int j = 0; j < HEIGHT; j++) {
-            int y = top + j * 56 / fighter_width;
-            int bottom = top + (j + 1) * 56 / fighter_width - 1;
+            int y = top + battle_edge(j);
+            int bottom = top + battle_edge(j + 1) - 1;
             const uint8_t *a = g.frame[y], *b = g.frame[bottom];
             // Some moves reverse the Game Boy palette mid-attack.
             bool invert = (a[0] & 3) >= 2;

@@ -1,11 +1,16 @@
 #pragma once
-#include "machine.h"
+#include "pixels.h"
 #include "views.h"
 #include <string.h>
 
 #define PROFILE_ROM_CRC 0x7d527d62u
-#define PROFILE_FIELD_X 72
-#define PROFILE_FIELD_Y 68
+#define PROFILE_CONFIGURE yellow_configure
+
+static inline void yellow_configure(unsigned options) {
+    // Zero in this field is the original 100% zoom default.
+    unsigned zoom_out = (options >> 8) & 15;
+    init_field_view(zoom_out <= 10 ? 10 - zoom_out : 10, 72, 68);
+}
 
 // Yellow UE only. Keep guest addresses and screen policy out of the emulator.
 static inline bool follower_scene(void) {

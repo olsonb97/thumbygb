@@ -55,9 +55,9 @@ Choose the ZIP for your platform from [GitHub Releases](https://github.com/olson
 1. Extract the ZIP and open the versioned ThumbyGB app. On Linux, mark the extracted binary executable if your archive manager dropped its permissions.
 2. Plug in your Thumby and turn it on. Close any serial monitor and disconnect other RP2040 boards.
 3. Pick a game and select your ROM. Use **Choose file…** to change the selection.
-4. Set zoom and sound, then click **Flash to Thumby**. Leave the USB cable connected until the app verifies the restarted device.
+4. Choose your **Firmware settings** and any **Game settings**, then click **Flash to Thumby**. Leave USB connected until the app verifies the restarted device.
 
-Zoom defaults to 100%. Sound is experimental and off by default. Reflashing the same game to change these settings preserves your last in-game save.
+Yellow’s overworld zoom defaults to 100%. Sound is off by default, and grayscale defaults to dithered. Temporal grayscale is experimental and can show flicker or bands depending on the OLED. Reflashing the same game to change these settings preserves your last in-game save.
 
 ## Controls
 
