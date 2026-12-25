@@ -56,6 +56,22 @@ bool yellow_battle_motion(void) {
     return false;
 }
 
+static bool battle_white(int a, int b, int c, int d, int x, int y) {
+    static const uint8_t ink[] = {0, 4, 11, 16};
+    static const uint8_t thresholds[4][4] = {
+        {0, 8, 2, 10}, {12, 4, 14, 6},
+        {3, 11, 1, 9}, {15, 7, 13, 5},
+    };
+    // Compare the source cell's average ink coverage with a fixed pattern.
+    // White and black stay solid. The two grays get different dot densities.
+    int coverage = ink[a] + ink[b] + ink[c] + ink[d];
+    // Keep thin black contours where they meet pure white.
+    int black = (a == 3) + (b == 3) + (c == 3) + (d == 3);
+    if (black >= 2 || (black && (!a || !b || !c || !d)))
+        return false;
+    return coverage <= 4 * thresholds[y & 3][x & 3];
+}
+
 void yellow_battle_action(void) {
     bool foe = T(1, 3) == 0x74 && T(10, 3) == 0x78;
     bool player = T(9, 11) == 0x6f && T(18, 11) == 0x77;
@@ -101,15 +117,12 @@ void yellow_battle_action(void) {
             int mask = invert ? 3 : 0;
             int p = (a[x] & 3) ^ mask, q = (a[right] & 3) ^ mask;
             int r = (b[x] & 3) ^ mask, s = (b[right] & 3) ^ mask;
-            int white = yellow_artwork(p, q, r, s, i, j);
-            if ((p == 2 || q == 2 || r == 2 || s == 2) && (!p || !q || !r || !s))
-                white = 0;
-            // A lane pixel covers more than two source columns. Keep narrow
-            // effect sprites that fall between the two edge samples.
+            int white = battle_white(p, q, r, s, i, j);
+            // Keep narrow effect sprites visible through the compressed lane.
             if (hide_hud)
                 white = 1;
             if (lane >= 0 && lane < lane_width) {
-                for (int col = x + 1; col < right; col++) {
+                for (int col = x; col <= right; col++) {
                     if ((!(a[col] & 32) && (((a[col] & 3) ^ mask) >= 2)) ||
                         (!(b[col] & 32) && (((b[col] & 3) ^ mask) >= 2)))
                         white = 0;
