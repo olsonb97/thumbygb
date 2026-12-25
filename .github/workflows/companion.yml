@@ -34,7 +34,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2025, ubuntu-24.04, macos-26]
+        os: [windows-2025, ubuntu-24.04, macos-26-intel]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -67,7 +67,12 @@ jobs:
           $project = Get-Content wails.json -Raw | ConvertFrom-Json
           $version = $project.info.productVersion
           $file = Get-Item "build/bin/ThumbyGB-$version.exe"
-          if ($file.VersionInfo.ProductVersion -ne $version) { throw "Product version mismatch" }
+          $info = $file.VersionInfo
+          $info | Format-List FileVersion,ProductVersion,FileVersionRaw,ProductVersionRaw
+          if ($info.ProductVersion -ne $version -or $info.FileVersion -ne $version -or
+              $info.ProductVersionRaw.ToString() -ne "$version.0" -or $info.FileVersionRaw.ToString() -ne "$version.0") {
+              throw "Expected product and file version $version"
+          }
       - uses: actions/upload-artifact@v7
         with:
           path: build/packages/*.zip

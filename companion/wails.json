@@ -6,6 +6,7 @@
   "frontend:build": "npm run build",
   "info": {
     "companyName": "olsonb97",
+    "copyright": "Copyright (c) 2026 ThumbyGB contributors",
     "productName": "ThumbyGB",
     "productVersion": "0.2.0",
     "comments": "Install a game and transfer saves on the original Thumby."
