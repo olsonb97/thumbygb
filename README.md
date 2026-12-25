@@ -42,7 +42,7 @@ The companion checks that your game file matches a supported ROM revision.
 
 ## Install
 
-Flashing a stock Thumby replaces its firmware and files. **Back up firmware…** under **Your Thumby** saves a verified `.uf2` copy to a location you choose. Keep it to [restore the original firmware](#restore-the-original-firmware).
+Flashing a stock Thumby replaces its firmware and files. Use **Back up firmware** under **Your Thumby** to [save a copy](#firmware-backups) first.
 
 Choose the ZIP for your platform from [GitHub Releases](https://github.com/olsonb97/thumbygb/releases/latest). Windows builds are unsigned. macOS builds are ad hoc signed and unnotarized.
 
@@ -55,7 +55,7 @@ Choose the ZIP for your platform from [GitHub Releases](https://github.com/olson
 1. Extract the ZIP and open the versioned ThumbyGB app. On Linux, mark the extracted binary executable if your archive manager dropped its permissions.
 2. Plug in your Thumby and turn it on. Close any serial monitor and disconnect other RP2040 boards.
 3. Pick a game and select your ROM. Use **Choose file…** to change the selection.
-4. Choose your **Firmware settings** and any **Game settings**, then click **Flash to Thumby**. Leave USB connected until the app verifies the restarted device.
+4. Choose your **Firmware settings** and any **Profile settings**, then click **Flash to Thumby**. Leave USB connected until the app verifies the restarted device.
 
 Yellow’s overworld zoom defaults to 100%. Sound is off by default, and grayscale defaults to dithered. Temporal grayscale is experimental and can show flicker or bands depending on the OLED. Reflashing the same game to change these settings preserves your last in-game save.
 
@@ -75,13 +75,13 @@ Before replacing a different save, the companion asks where to store a verified 
 
 If the device has stopped but still reports a committed save, **Download** can recover that save after validation. Flash and upload stay disabled. Progress that never finished saving may be missing.
 
-**Restoring the original firmware erases your save.** Download it first. If the boot drive fails to mount or verification fails, check the device before retrying. Start in normal mode for companion operations. Use the manual boot key combination only for recovery.
+## Firmware backups
 
-## Restore the original firmware
+**Back up firmware** saves the entire flash as a verified `.uf2`, including any game, files, and saved progress. Back up stock or current ThumbyGB firmware over USB in normal mode. A stock backup restarts the device.
 
-1. Find the stock firmware backup you saved. Older backups in a Recovery folder work too.
-2. With the Thumby plugged in, hold **Left + B** as you turn it on.
-3. Copy the backup `.uf2` to the `RPI-RP2` drive. Wait for the Thumby to restart before unplugging.
+For older ThumbyGB builds or unknown firmware, start the Thumby in RP2040 bootloader mode and wait for the `RPI-RP2` drive. The companion uses [Raspberry Pi picotool](https://github.com/raspberrypi/picotool#readme), which must be on your `PATH` with access to the bootloader USB interface. On Windows this may require a WinUSB driver for `RP2 Boot (Interface 1)`.
+
+To restore a backup, start in bootloader mode and copy the `.uf2` to `RPI-RP2`. Hold **Left + B** while powering on a Thumby running ThumbyGB. For stock firmware, see the [Thumby recovery instructions](https://thumby.us/FAQ/). Restore replaces the entire flash. Download your current save first if you want to keep it.
 
 ## Limitations
 
@@ -120,11 +120,11 @@ The compatibility tests check the original game profile, 32,768 save mutations, 
 
 Use a disposable save when testing on a physical Thumby.
 
-1. Confirm normal USB discovery. On first install, choose where to save the optional stock firmware backup.
+1. Confirm normal USB discovery. Use **Back up firmware** to save the stock firmware before the first install.
 2. Save in-game, wait for completion, power-cycle, then download twice without selecting a ROM. Compare the files byte for byte.
 3. Change zoom and sound, reflash, then verify the save still loads and downloads identically.
 4. Upload a second valid save and choose a destination for the backup. Download the new save and compare the bytes. Restore the first save from your backup and confirm it loads.
-5. Confirm cancelling a flash or upload leaves the device untouched. Test the [manual restore](#restore-the-original-firmware) with the matching recovery file and verify the original menu boots.
+5. Confirm cancelling a flash or upload leaves the device untouched. Test the [manual restore](#firmware-backups) with the matching backup file and verify the original menu boots.
 
 ### Firmware and legacy Windows client
 

@@ -36,10 +36,24 @@ func (c *Client) single() (*endpoint, error) {
 
 func (c *Client) Find(previous *Board) (*Board, error) {
 	ep, err := c.single()
-	if err != nil || ep == nil {
+	if err != nil {
 		return nil, err
 	}
-	if ep.Stock {
+	if ep == nil {
+		drives, err := c.drives()
+		if err != nil {
+			return nil, err
+		}
+		switch len(drives) {
+		case 0:
+			return nil, nil
+		case 1:
+			return &Board{Boot: drives[0]}, nil
+		default:
+			return nil, errors.New("connect only one RP2040 boot drive at a time")
+		}
+	}
+	if ep.Stock || ep.Other {
 		return &Board{endpoint: *ep}, nil
 	}
 	p, err := c.open(ep.Name)
@@ -49,7 +63,8 @@ func (c *Client) Find(previous *Board) (*Board, error) {
 	defer p.Close()
 	b, err := connect(p).identifyPoll(*ep, previous)
 	if err != nil {
-		return nil, err
+		// Other Pico SDK apps can use the same USB product ID.
+		return &Board{endpoint: *ep}, nil
 	}
 	return &b, nil
 }

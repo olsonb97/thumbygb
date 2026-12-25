@@ -61,10 +61,13 @@
 
   <aside class="panel device-panel" aria-labelledby="device-heading">
     <h2 id="device-heading">Your Thumby</h2>
-    <p id="device" role="status">Finding device&hellip;</p>
-    <section id="stock-tools" class="stock-tools" aria-labelledby="stock-heading">
-      <h3 id="stock-heading">Stock firmware</h3>
-      <button id="backup-firmware" title="Save a restorable copy of the original firmware and files. Your Thumby restarts afterward." disabled>Back up firmware&hellip;</button>
+    <div class="device-identity" role="status">
+      <p id="device">Finding device&hellip;</p>
+      <p id="device-detail"></p>
+    </div>
+    <section class="firmware-tools" aria-labelledby="firmware-backup-heading">
+      <h3 id="firmware-backup-heading">Firmware</h3>
+      <button id="backup-firmware" title="Save the firmware, files and saves in a restorable UF2." disabled>Back up firmware</button>
     </section>
     <p id="backup-status" class="status" role="status"></p>
     <section class="saves" aria-labelledby="save-heading">

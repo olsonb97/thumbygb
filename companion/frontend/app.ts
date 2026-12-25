@@ -9,7 +9,10 @@ interface FlashSettings {
   Profile: Record<string, number>
 }
 interface FileChoice { Name: string; Problem: string }
-interface DeviceState { Device: string; Connected: boolean; Ready: boolean; CanDownload: boolean; Stock: boolean; Revision: number }
+interface DeviceState {
+  Device: string; Firmware: string; Detail: string
+  Connected: boolean; Ready: boolean; CanDownload: boolean; CanBackup: boolean; Revision: number
+}
 interface Window {
   go: { main: { App: {
     Games(): Promise<Game[]>
@@ -36,6 +39,7 @@ const backupStatus = element("backup-status")
 const download = element<HTMLButtonElement>("download")
 const upload = element<HTMLButtonElement>("upload")
 const device = element("device")
+const deviceDetail = element("device-detail")
 const fileLabel = element("file")
 const fileProblem = element("file-problem")
 const flashStatus = element("status")
@@ -58,8 +62,7 @@ function update() {
   download.disabled = busy || !deviceState?.CanDownload
   upload.disabled = busy || !deviceState?.Ready
   const valid = !!file?.Name && !file.Problem
-  const stock = !!deviceState?.Stock
-  backup.disabled = busy || !stock
+  backup.disabled = busy || !deviceState?.CanBackup
   flash.disabled = busy || !valid || !game || !deviceState?.Connected
   fileLabel.textContent = file?.Name
     ? (valid ? "✓  " : "✕  ") + file.Name
@@ -67,7 +70,6 @@ function update() {
   fileLabel.title = file?.Name ?? ""
   fileProblem.textContent = file?.Problem ?? ""
   saveState.textContent = deviceState?.Ready && !deviceState.CanDownload ? "No save on this Thumby." : ""
-  device.classList.toggle("connected", !!deviceState?.Connected)
   fileLabel.classList.toggle("valid", valid)
   fileLabel.classList.toggle("invalid", !!file?.Problem)
 }
@@ -87,10 +89,14 @@ function poll() {
   discovery = window.go.main.App.Poll().then(state => {
     deviceState = state
     device.textContent = state.Device
+    device.dataset.firmware = state.Firmware
+    deviceDetail.textContent = state.Detail
     device.classList.remove("error")
   }).catch(error => {
     deviceState = undefined
     device.textContent = errorMessage(error)
+    device.dataset.firmware = ""
+    deviceDetail.textContent = ""
     device.classList.add("error")
   }).finally(() => {
     discovery = undefined

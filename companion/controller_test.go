@@ -50,7 +50,7 @@ func (c *fakeClient) Flash(_ device.Board, im *device.Image, _ device.SaveBackup
 	return nil
 }
 
-func (c *fakeClient) BackupStock(_ device.Board, path string, report device.Progress) error {
+func (c *fakeClient) BackupFirmware(_ device.Board, path string, report device.Progress) error {
 	c.backup = path
 	report("Stock firmware backup saved.")
 	return nil
@@ -261,7 +261,7 @@ func TestStockBackupIsSeparateFromFlashing(t *testing.T) {
 	c.board.Stock = true
 	c.board.Game, c.board.Seq = nil, 0
 	stock, err := a.Poll()
-	if err != nil || !stock.Stock {
+	if err != nil || stock.Firmware != "stock" || stock.Device != "Stock Firmware" || !stock.CanBackup {
 		t.Fatal(stock, err)
 	}
 	if result, err := a.BackupFirmware(stock.Revision); err != nil || result != "" || d.picks != 1 || c.backup != "" {
@@ -283,5 +283,26 @@ func TestStockBackupIsSeparateFromFlashing(t *testing.T) {
 	d.choice = "Yes"
 	if _, err := a.Flash(stock.Revision, testSettings(100, false)); err != nil || c.image == nil || d.picks != 2 {
 		t.Fatal("flash unexpectedly asked for a backup file", err)
+	}
+}
+
+func TestInstalledFirmwareStatusAndBackup(t *testing.T) {
+	a, c, d := setup(t)
+	c.board.Dump = true
+	state, err := a.Poll()
+	if err != nil || state.Device != c.board.Game.Title || state.Firmware != "profile" || state.Detail != "COM5" || !state.CanBackup {
+		t.Fatal(state, err)
+	}
+	d.save = filepath.Join(d.dir, "installed.uf2")
+	if result, err := a.BackupFirmware(state.Revision); err != nil || result != "Saved installed.uf2." || c.backup != d.save {
+		t.Fatal(result, err, c.backup)
+	}
+	c.board.Game, c.board.Dump = nil, false
+	state, err = a.Poll()
+	if err != nil || state.Device != "Unknown firmware" || state.Firmware != "unknown" || !state.CanBackup || state.Ready || state.CanDownload {
+		t.Fatal(state, err)
+	}
+	if _, err := a.BackupFirmware(state.Revision); err == nil || !strings.Contains(err.Error(), "RP2040 bootloader") || d.picks != 1 {
+		t.Fatal("unknown firmware should give bootloader instructions", err)
 	}
 }

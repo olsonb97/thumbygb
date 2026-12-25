@@ -103,7 +103,7 @@ static void usb(void) {
         cmd[pos] = 0;
         pos = 0;
         if (!strcmp(cmd, "TGB?")) {
-            printf("THGB1 %s seq=%u dirty=%u game=%08x stopped=%u\n", serial, seq, g.dirty,
+            printf("THGB1 %s seq=%u dirty=%u game=%08x stopped=%u dump=1\n", serial, seq, g.dirty,
                    (unsigned)META[2], (unsigned)halted);
         } else if (!strcmp(cmd, "TGB CHECK")) {
             printf("CHECK %08x %08x %u %u %08x\n", (unsigned)crc32((const void *)XIP_BASE, 0x180000),
@@ -124,6 +124,16 @@ static void usb(void) {
             }
             line[512] = 0;
             puts(line);
+        } else if (!strcmp(cmd, "TGB DUMP")) {
+            if (g.dirty) {
+                puts("BUSY");
+                continue;
+            }
+            const char *flash = (const char *)XIP_BASE;
+            unsigned size = 0x200000;
+            printf("DUMP %u %08x\n", size, (unsigned)crc32(flash, size));
+            for (unsigned off = 0; off < size && stdio_usb_connected(); off += 4096)
+                stdio_put_string(flash + off, 4096, false, false);
         } else if (!strcmp(cmd, "TGB BOOT")) {
             if (g.dirty) {
                 puts("BUSY");

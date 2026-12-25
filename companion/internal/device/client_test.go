@@ -21,6 +21,7 @@ type simulator struct {
 	ep            endpoint
 	id, path      string
 	boot          bool
+	dump          bool
 	flash         []byte
 	pages, writes int
 	stockRestarts int
@@ -29,7 +30,7 @@ type simulator struct {
 
 func newBoard(t *testing.T, stock bool) *simulator {
 	const id = "0123456789ABCDEF"
-	s := &simulator{t: t, ep: endpoint{"port1", id, stock}, id: id,
+	s := &simulator{t: t, ep: endpoint{Name: "port1", USBSerial: id, Stock: stock}, id: id,
 		path: filepath.Join(t.TempDir(), "THUMBY.UF2"), flash: bytes.Repeat([]byte{0xab}, FlashSize)}
 	if err := os.WriteFile(filepath.Join(filepath.Dir(s.path), "INFO_UF2.TXT"), []byte("UF2 Bootloader\r\nBoard-ID: RPI-RP2\r\n"), 0600); err != nil {
 		t.Fatal(err)
@@ -95,7 +96,7 @@ func (s *simulator) restart() {
 	}
 	s.writes++
 	s.boot = false
-	s.ep = endpoint{fmt.Sprintf("port%d", s.writes+1), "usb2", false}
+	s.ep = endpoint{Name: fmt.Sprintf("port%d", s.writes+1), USBSerial: "usb2"}
 	switch s.fault {
 	case "firmware":
 		s.flash[10] ^= 1
@@ -206,7 +207,25 @@ func (c *console) Write(b []byte) (int, error) {
 			stopped = 1
 			dirty = "1"
 		}
-		fmt.Fprintf(&c.in, "THGB1 %s seq=%d dirty=%s%s stopped=%d\r\n", s.id, seq, dirty, game, stopped)
+		dump := ""
+		if s.dump {
+			dump = " dump=1"
+		}
+		fmt.Fprintf(&c.in, "THGB1 %s seq=%d dirty=%s%s stopped=%d%s\r\n", s.id, seq, dirty, game, stopped, dump)
+	case cmd == "TGB DUMP\n":
+		if !s.dump {
+			s.t.Fatal("backup requested without a firmware dump capability")
+		}
+		checksum := crc32.ChecksumIEEE(s.flash)
+		if s.fault == "dump checksum" {
+			checksum ^= 1
+		}
+		fmt.Fprintf(&c.in, "DUMP %d %08x\r\n", len(s.flash), checksum)
+		if s.fault == "dump short" {
+			c.in.Write(s.flash[:len(s.flash)-1])
+		} else {
+			c.in.Write(s.flash)
+		}
 	case cmd == "TGB CHECK\n":
 		fmt.Fprintf(&c.in, "CHECK %08x %08x %d %d %08x\r\n", crc32.ChecksumIEEE(s.flash[:GameEnd]), id, seq, u32(s.flash[MetaOffset+16:]), crc32.ChecksumIEEE(save))
 	case strings.HasPrefix(cmd, "TGB READ "):
@@ -247,6 +266,46 @@ func (s *simulator) find() Board {
 	return *b
 }
 func ignore(string) {}
+
+func TestInstalledFirmwareBackup(t *testing.T) {
+	for _, fault := range []string{"", "dump checksum", "dump short", "saving"} {
+		t.Run(fault, func(t *testing.T) {
+			s := newBoard(t, false)
+			s.dump, s.fault = true, fault
+			copy(s.flash[:8], []byte{0, '\r', '\n', 0xff, 0, 0x1a, 0x04, '\n'})
+			before := bytes.Clone(s.flash)
+			path := filepath.Join(t.TempDir(), "firmware.uf2")
+			err := s.client.BackupFirmware(s.find(), path, ignore)
+			if fault == "" {
+				want, uf2Err := uf2(before, nil)
+				if err != nil || uf2Err != nil || !bytes.Equal(want, mustRead(t, path)) {
+					t.Fatal("full flash backup differs", err, uf2Err)
+				}
+			} else if _, statErr := os.Stat(path); err == nil || !errors.Is(statErr, os.ErrNotExist) {
+				t.Fatal("unsafe backup was published", err, statErr)
+			}
+			if s.boot || s.writes != 0 || !bytes.Equal(before, s.flash) {
+				t.Fatal("backup modified or rebooted the board")
+			}
+		})
+	}
+}
+
+func TestUnrecognizedAndBootloaderDiscovery(t *testing.T) {
+	s := newBoard(t, false)
+	s.fault = "timeout"
+	if b := s.find(); b.Game != nil || b.Stock || b.Ready() || b.Boot.Root != "" {
+		t.Fatal("unrecognized firmware reported a known device", b)
+	}
+	s.boot = true
+	if b := s.find(); b.Game != nil || b.Stock || b.Ready() || b.Boot.Root != filepath.Dir(s.path) {
+		t.Fatal("incorrect bootloader status", b)
+	}
+	err := s.client.BackupFirmware(s.find(), s.path, ignore)
+	if err == nil || !strings.Contains(err.Error(), "save the backup to your computer") || s.writes != 0 {
+		t.Fatal("backup must never be written to the boot drive", err)
+	}
+}
 
 func TestInstallAndSaves(t *testing.T) {
 	s := newBoard(t, true)

@@ -25,6 +25,7 @@ type port interface {
 type endpoint struct {
 	Name, USBSerial string
 	Stock           bool
+	Other           bool
 }
 
 func endpoints() ([]endpoint, error) {
@@ -37,9 +38,12 @@ func endpoints() ([]endpoint, error) {
 		if !p.IsUSB || !strings.EqualFold(p.VID, "2E8A") {
 			continue
 		}
-		switch strings.ToUpper(p.PID) {
-		case "0005", "000A":
-			result = append(result, endpoint{p.Name, p.SerialNumber, p.PID == "0005"})
+		pid := strings.ToUpper(p.PID)
+		if pid != "0003" && pid != "000f" {
+			result = append(result, endpoint{
+				Name: p.Name, USBSerial: p.SerialNumber, Stock: pid == "0005",
+				Other: pid != "0005" && pid != "000A",
+			})
 		}
 	}
 	return result, nil
@@ -173,6 +177,8 @@ type Board struct {
 	Game           *Profile
 	Seq            uint32
 	Dirty, Stopped bool
+	Dump           bool
+	Boot           volume
 }
 
 func (b Board) Ready() bool   { return !b.Stock && b.Game != nil && !b.Dirty && !b.Stopped }
@@ -256,6 +262,7 @@ func (l *link) identifyPoll(ep endpoint, previous *Board) (Board, error) {
 	}
 	b.Dirty = kv["dirty"] == "1"
 	b.Stopped = kv["stopped"] == "1"
+	b.Dump = kv["dump"] == "1"
 	b.Seq, err = number(kv["seq"], 10)
 	if err != nil {
 		return b, err

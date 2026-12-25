@@ -20,7 +20,7 @@ import (
 type deviceClient interface {
 	Find(*device.Board) (*device.Board, error)
 	Flash(device.Board, *device.Image, device.SaveBackupPicker, device.Progress) error
-	BackupStock(device.Board, string, device.Progress) error
+	BackupFirmware(device.Board, string, device.Progress) error
 	Upload(device.Board, []byte, device.SaveBackupPicker, device.Progress) error
 	Download(device.Board, string, os.FileInfo, device.Progress) error
 }
@@ -59,9 +59,9 @@ type Game struct {
 	Sliders []device.Slider
 }
 type State struct {
-	Device                               string
-	Connected, Ready, CanDownload, Stock bool
-	Revision                             int
+	Device, Firmware, Detail                 string
+	Connected, Ready, CanDownload, CanBackup bool
+	Revision                                 int
 }
 
 func (a *App) startup(ctx context.Context) {
@@ -122,23 +122,33 @@ func (a *App) Poll() (State, error) {
 	if b == nil {
 		return State{Device: "Connect a powered Thumby", Revision: a.revision}, nil
 	}
-	state := State{Connected: b.Stock || b.Ready(), Ready: b.Ready(), CanDownload: b.CanDownload(), Stock: b.Stock, Revision: a.revision}
+	state := State{
+		Connected: b.Stock || b.Ready(), Ready: b.Ready(), CanDownload: b.CanDownload(),
+		CanBackup: true, Revision: a.revision, Device: "Unknown firmware", Firmware: "unknown",
+	}
 	switch {
 	case b.Stock:
-		state.Device = "Stock device"
-	case b.Stopped:
-		state.Device = "Stopped · Check the Thumby"
-		if b.CanDownload() {
-			state.Device = "Stopped · Last save available to download"
-		}
-	case b.Game == nil:
-		state.Device = "Unsupported game"
-	case b.Dirty:
-		state.Device = "Saving…"
-	default:
-		state.Device = b.Game.Title
+		state.Device, state.Firmware = "Stock Firmware", "stock"
+	case b.Game != nil:
+		state.Device, state.Firmware = b.Game.Title, "profile"
 	}
-	state.Device += "  ·  " + filepath.Base(b.Name)
+	details := []string{}
+	if b.Boot.Root != "" {
+		details = append(details, "RP2040 bootloader")
+	} else if b.Name != "" {
+		details = append(details, filepath.Base(b.Name))
+	}
+	switch {
+	case b.Stopped:
+		details = append(details, "Stopped")
+		if state.CanDownload {
+			details = append(details, "Last save available")
+		}
+	case b.Dirty:
+		details = append(details, "Saving…")
+		state.CanBackup = false
+	}
+	state.Detail = strings.Join(details, "  ·  ")
 	return state, nil
 }
 
@@ -251,17 +261,23 @@ func (a *App) BackupFirmware(revision int) (string, error) {
 	if revision != a.revision {
 		return "", errDeviceChanged
 	}
-	if a.board == nil || !a.board.Stock {
-		return "", errors.New("connect a Thumby running the stock firmware")
+	if a.board == nil {
+		return "", errors.New("connect your Thumby")
 	}
 	b := *a.board
-	path, err := a.pickBackup("Save stock firmware backup", "Thumby stock", ".uf2", stockBackupFilter)
+	if b.Dirty {
+		return "", errors.New("wait for the device to finish saving")
+	}
+	if !b.Stock && !b.Dump && b.Boot.Root == "" {
+		return "", errors.New("restart your Thumby in RP2040 bootloader mode, then try again when the RPI-RP2 drive appears")
+	}
+	path, err := a.pickBackup("Save firmware backup", "Thumby firmware", ".uf2", firmwareBackupFilter)
 	if err != nil || path == "" {
 		return "", err
 	}
 	a.board = nil
 	var status string
-	if err = a.client.BackupStock(b, path, a.progress(&status)); err != nil {
+	if err = a.client.BackupFirmware(b, path, a.progress(&status)); err != nil {
 		return status, err
 	}
 	return "Saved " + filepath.Base(path) + ".", nil
@@ -273,7 +289,7 @@ func (a *App) progress(last *string) device.Progress {
 
 var saveFileFilter = wr.FileFilter{DisplayName: "Game Boy save", Pattern: "*.sav;*.SAV"}
 
-var stockBackupFilter = wr.FileFilter{DisplayName: "Thumby firmware backup", Pattern: "*.uf2;*.UF2"}
+var firmwareBackupFilter = wr.FileFilter{DisplayName: "Thumby firmware backup", Pattern: "*.uf2;*.UF2"}
 
 func (a *App) pickBackup(title, name, ext string, filter wr.FileFilter) (string, error) {
 	filename := name + " backup " + time.Now().Format("2006-01-02 150405") + ext
