@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self' wails:; object-src 'none'; base-uri 'none'">
+<title>ThumbyGB</title>
+<link rel="stylesheet" href="style.css">
+<script defer src="app.js"></script>
+</head>
+<body>
+<header>
+  <span class="logo" aria-hidden="true"><i></i></span>
+  <h1>ThumbyGB</h1>
+  <div id="device" role="status">Finding device…</div>
+</header>
+<main>
+  <section class="game">
+    <div>
+      <label for="game">Game</label>
+      <select id="game" disabled><option value="">Choose a game…</option></select>
+      <label class="sound"><input type="checkbox" id="sound" disabled>Enable sound</label>
+    </div>
+    <div>
+      <h2>Game file</h2>
+      <button id="browse" disabled>Choose file…</button>
+      <span id="file" aria-live="polite">Select a game first.</span>
+    </div>
+  </section>
+  <section class="saves">
+    <h2>Save file</h2>
+    <button id="download" title="Save your Thumby progress to this computer" disabled>Download</button>
+    <button id="upload" title="Send a save file to your Thumby" disabled>Upload</button>
+  </section>
+  <section class="zoom">
+    <label for="zoom">Overworld zoom</label>
+    <input id="zoom" type="range" min="0" max="10" value="10" step="1" title="0% fits the whole scene. 100% shows one pixel per game pixel.">
+    <output for="zoom" id="percent">100% (integer)</output>
+  </section>
+  <dl>
+    <div><dt>Start</dt><dd>Tap A + B</dd></div>
+    <div><dt>Select</dt><dd>Hold A + B</dd></div>
+    <div><dt>Save</dt><dd>In-game menu</dd></div>
+  </dl>
+  <div id="status" role="status"></div>
+  <button id="flash" disabled>Flash to Thumby</button>
+</main>
+</body>
+</html>

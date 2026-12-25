@@ -5,3 +5,4 @@
 /compat/out/
 /*.syso
 /firmware.bin
+/frontend/package.json.md5

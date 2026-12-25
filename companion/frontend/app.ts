@@ -1,0 +1,116 @@
+interface Game { Label: string; Sound: boolean }
+interface DeviceState { Device: string; Connected: boolean; Ready: boolean; HasSave: boolean }
+interface Window {
+  go: { main: { App: {
+    Games(): Promise<Game[]>
+    Poll(): Promise<DeviceState>
+    Choose(index: number): Promise<string>
+    Flash(zoom: number, sound: boolean): Promise<string>
+    Download(): Promise<string>
+    Upload(): Promise<string>
+  } } }
+  runtime: { EventsOn(event: string, handler: (value: string) => void): void }
+}
+
+const element = <T extends HTMLElement>(id: string) => document.getElementById(id) as T
+const picker = element<HTMLSelectElement>("game")
+const browse = element<HTMLButtonElement>("browse")
+const sound = element<HTMLInputElement>("sound")
+const zoom = element<HTMLInputElement>("zoom")
+const flash = element<HTMLButtonElement>("flash")
+const download = element<HTMLButtonElement>("download")
+const upload = element<HTMLButtonElement>("upload")
+const device = element("device")
+const fileLabel = element("file")
+const statusLine = element("status")
+let games: Game[] = []
+let deviceState: DeviceState | undefined
+let busy = false
+let discovery: Promise<void> | undefined
+let file = ""
+
+function update() {
+  const game = games[picker.selectedIndex - 1]
+  picker.disabled = busy || !games.length
+  browse.disabled = busy || !game
+  sound.disabled = busy || !game?.Sound
+  zoom.disabled = busy
+  download.disabled = busy || !deviceState?.Ready || !deviceState.HasSave
+  upload.disabled = busy || !deviceState?.Ready
+  flash.disabled = busy || !file || !game || !deviceState?.Connected
+  fileLabel.textContent = file ? "✓  " + file : game ? "Choose a .gb or .gbc file." : "Select a game first."
+  fileLabel.title = file
+  fileLabel.classList.toggle("valid", !!file)
+}
+
+function message(text: string, error = false) {
+  statusLine.textContent = text
+  statusLine.classList.toggle("error", error)
+}
+
+function poll() {
+  if (busy || discovery) return
+  discovery = window.go.main.App.Poll().then(state => {
+    deviceState = state
+    device.textContent = state.Device
+    device.classList.remove("error")
+  }).catch(error => {
+    deviceState = undefined
+    device.textContent = String(error)
+    device.classList.add("error")
+  }).finally(() => {
+    discovery = undefined
+    update()
+  })
+}
+
+async function perform(action: () => Promise<string>) {
+  if (busy) return
+  busy = true
+  message("")
+  update()
+  try {
+    await discovery
+    message(await action())
+  } catch (error) {
+    message(String(error), true)
+  } finally {
+    busy = false
+    deviceState = undefined
+    update()
+    poll()
+  }
+}
+
+function choose() {
+  file = ""
+  const index = picker.selectedIndex - 1
+  if (index < 0) { update(); message(""); return }
+  void perform(async () => {
+    file = await window.go.main.App.Choose(index)
+    return ""
+  })
+}
+
+window.addEventListener("DOMContentLoaded", async () => {
+  try {
+    const api = window.go.main.App
+    window.runtime.EventsOn("progress", value => { if (busy) message(value) })
+    games = await api.Games()
+    games.forEach((game, i) => picker.add(new Option(game.Label, String(i))))
+    picker.onchange = () => { sound.checked = false; choose() }
+    browse.onclick = choose
+    zoom.oninput = () => {
+      const value = zoom.valueAsNumber * 10
+      element("percent").textContent = value === 100 ? "100% (integer)" : value === 0 ? "0% (original)" : value + "%"
+    }
+    flash.onclick = () => perform(() => api.Flash(zoom.valueAsNumber, sound.checked))
+    upload.onclick = () => perform(() => api.Upload())
+    download.onclick = () => perform(() => api.Download())
+    update()
+    poll()
+    setInterval(poll, 3000)
+  } catch (error) {
+    message("Could not start the companion. " + String(error), true)
+  }
+})
