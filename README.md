@@ -42,20 +42,20 @@ The companion checks that your game file matches a supported ROM revision.
 
 ## Install
 
-> **Important** — Flashing replaces the original firmware. The companion reads the complete device twice and saves a verified backup before installing. Keep both recovery files for [restoring the original firmware](#restore-the-original-firmware).
+Flashing a stock Thumby replaces its firmware and files. **Back up and flash** saves a verified `.uf2` copy to a location you choose. Keep it to [restore the original firmware](#restore-the-original-firmware).
 
 Choose the ZIP for your platform from [GitHub Releases](https://github.com/olsonb97/thumbygb/releases/latest). Windows builds are unsigned. macOS builds are ad hoc signed and unnotarized.
 
-| Platform | What you need | Recovery folder |
-| --- | --- | --- |
-| Windows x64 | Microsoft Edge WebView2 Runtime and a writable extraction folder | `Recovery` beside the executable |
-| macOS 13.1+, Apple silicon or Intel | Allow the app to access removable drives | `~/Library/Application Support/ThumbyGB/Recovery` |
-| Linux x64 | GTK 3, WebKitGTK 4.1, serial port access and USB drive automount | `$XDG_CONFIG_HOME/ThumbyGB/Recovery` or `~/.config/ThumbyGB/Recovery` |
+| Platform | What you need |
+| --- | --- |
+| Windows x64 | Microsoft Edge WebView2 Runtime |
+| macOS 13.1+, Apple silicon or Intel | Allow the app to access removable drives |
+| Linux x64 | GTK 3, WebKitGTK 4.1, serial port access and USB drive automount |
 
 1. Extract the ZIP and open the versioned ThumbyGB app. On Linux, mark the extracted binary executable if your archive manager dropped its permissions.
 2. Plug in your Thumby and turn it on. Close any serial monitor and disconnect other RP2040 boards.
 3. Pick a game and select your ROM. Use **Choose file…** to change the selection.
-4. Choose your **Firmware settings** and any **Game settings**, then click **Flash to Thumby**. Leave USB connected until the app verifies the restarted device.
+4. Choose your **Firmware settings** and any **Game settings**, then click **Back up and flash** or **Flash to Thumby**. Leave USB connected until the app verifies the restarted device.
 
 Yellow’s overworld zoom defaults to 100%. Sound is off by default, and grayscale defaults to dithered. Temporal grayscale is experimental and can show flicker or bands depending on the OLED. Reflashing the same game to change these settings preserves your last in-game save.
 
@@ -71,7 +71,7 @@ Save in-game first. You can transfer saves without selecting a ROM.
 - **Download** copies your save to your computer.
 - **Upload** replaces the save on your Thumby with a compatible `.sav` file and restarts the device. Identical saves skip the write and restart.
 
-Before replacing a different save, the companion writes and verifies a `.sav` backup in your device ID folder under [Recovery](#install). It stops if the backup fails. Files are named by the hash of their contents. To recover one, choose **Upload** and select the backup. Keep the recovery folder private. On Windows, keep it when replacing the extracted app folder.
+Before replacing a different save, the companion asks where to store a verified `.sav` backup. Cancel the picker to keep the current save. To restore a backup, choose **Upload** and select that file.
 
 If the device has stopped but still reports a committed save, **Download** can recover that save after validation. Flash and upload stay disabled. Progress that never finished saving may be missing.
 
@@ -79,9 +79,9 @@ If the device has stopped but still reports a committed save, **Download** can r
 
 ## Restore the original firmware
 
-1. Find the folder named for your device ID inside the recovery folder listed above.
+1. Find the stock firmware backup you saved. Older backups in a Recovery folder work too.
 2. With the Thumby plugged in, hold **Left + B** as you turn it on.
-3. Copy the `.uf2` from your device’s recovery folder to the `RPI-RP2` drive. Wait for the Thumby to restart before unplugging.
+3. Copy the backup `.uf2` to the `RPI-RP2` drive. Wait for the Thumby to restart before unplugging.
 
 ## Limitations
 
@@ -120,10 +120,10 @@ The compatibility tests check the original game profile, 32,768 save mutations, 
 
 Use a disposable save when testing on a physical Thumby.
 
-1. Confirm normal USB discovery. On first install, save copies of the matching `.bin` and `.uf2` recovery files outside the app folder.
+1. Confirm normal USB discovery. On first install, choose where to save the optional stock firmware backup.
 2. Save in-game, wait for completion, power-cycle, then download twice without selecting a ROM. Compare the files byte for byte.
 3. Change zoom and sound, reflash, then verify the save still loads and downloads identically.
-4. Upload a second valid save. Download it and compare the bytes. Restore the first save from the automatic backup and confirm it loads.
+4. Upload a second valid save and choose a destination for the backup. Download the new save and compare the bytes. Restore the first save from your backup and confirm it loads.
 5. Confirm cancelling a flash or upload leaves the device untouched. Test the [manual restore](#restore-the-original-firmware) with the matching recovery file and verify the original menu boots.
 
 ### Firmware and legacy Windows client

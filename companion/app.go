@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/olsonb97/thumbygb/companion/internal/device"
 	wr "github.com/wailsapp/wails/v2/pkg/runtime"
@@ -18,23 +19,22 @@ import (
 // the App methods below, never paths or serial commands from JavaScript.
 type deviceClient interface {
 	Find(*device.Board) (*device.Board, error)
-	Flash(device.Board, *device.Image, string, device.Progress) error
-	Upload(device.Board, []byte, string, device.Progress) error
+	Flash(device.Board, *device.Image, device.FlashBackups, device.Progress) error
+	Upload(device.Board, []byte, device.SaveBackupPicker, device.Progress) error
 	Download(device.Board, string, os.FileInfo, device.Progress) error
 }
 
 type desktop struct {
-	open     func(context.Context, wr.OpenDialogOptions) (string, error)
-	save     func(context.Context, wr.SaveDialogOptions) (string, error)
-	message  func(context.Context, wr.MessageDialogOptions) (string, error)
-	emit     func(context.Context, string, ...interface{})
-	recovery func() (string, error)
+	open    func(context.Context, wr.OpenDialogOptions) (string, error)
+	save    func(context.Context, wr.SaveDialogOptions) (string, error)
+	message func(context.Context, wr.MessageDialogOptions) (string, error)
+	emit    func(context.Context, string, ...interface{})
 }
 
 func newApp() *App {
 	return &App{client: device.New(), ui: desktop{
 		open: wr.OpenFileDialog, save: wr.SaveFileDialog, message: wr.MessageDialog,
-		emit: wr.EventsEmit, recovery: device.RecoveryDir,
+		emit: wr.EventsEmit,
 	}}
 }
 
@@ -58,9 +58,9 @@ type Game struct {
 	Sliders []device.Slider
 }
 type State struct {
-	Device                        string
-	Connected, Ready, CanDownload bool
-	Revision                      int
+	Device                               string
+	Connected, Ready, CanDownload, Stock bool
+	Revision                             int
 }
 
 func (a *App) startup(ctx context.Context) {
@@ -121,7 +121,7 @@ func (a *App) Poll() (State, error) {
 	if b == nil {
 		return State{Device: "Connect a powered Thumby", Revision: a.revision}, nil
 	}
-	state := State{Connected: b.Stock || b.Ready(), Ready: b.Ready(), CanDownload: b.CanDownload(), Revision: a.revision}
+	state := State{Connected: b.Stock || b.Ready(), Ready: b.Ready(), CanDownload: b.CanDownload(), Stock: b.Stock, Revision: a.revision}
 	switch {
 	case b.Stock:
 		state.Device = "Stock device"
@@ -197,7 +197,7 @@ const restart = "\n\nThe Thumby will restart. Unsaved progress will be lost. Kee
 
 var errDeviceChanged = errors.New("device or save changed since the last check. Review the connected Thumby and retry")
 
-func (a *App) Flash(revision int, settings device.Settings) (string, error) {
+func (a *App) Flash(revision int, settings device.Settings, backupStock bool) (string, error) {
 	if !a.begin(false) {
 		return "", errBusy
 	}
@@ -213,26 +213,28 @@ func (a *App) Flash(revision int, settings device.Settings) (string, error) {
 		return "", err
 	}
 	b := *a.board
-	var root string
-	if b.Stock || b.HasSave() && b.Game != a.game {
-		var err error
-		root, err = a.ui.recovery()
-		if err != nil {
-			return "", err
-		}
-	}
 	msg := fmt.Sprintf("Install %s?\n\n%s", a.game.Title, strings.Join(details, "\n"))
+	var backups device.FlashBackups
 	switch {
+	case b.Stock && backupStock:
+		msg += "\nChoose where to save a copy of the original firmware and files before flashing."
 	case b.Stock:
-		msg += "\nThe original firmware will be backed up and replaced. Keep the backup in " + root + "."
+		msg += "\nThis erases the original firmware and files. Choose Back up and flash to keep a copy."
 	case b.HasSave() && b.Game != a.game:
-		msg += "\nThis replaces the current save. A backup will be kept in " + root + "."
+		msg += "\nThis replaces the current save. Choose a backup file before flashing."
+		backups.Save = a.saveBackupPicker(b.Game.SaveName)
 	case b.HasSave():
 		msg += "\nYour current save will stay on the Thumby."
 	}
 	ok, err := a.confirm("Flash Thumby", msg+restart)
 	if err != nil || !ok {
 		return "", err
+	}
+	if b.Stock && backupStock {
+		backups.StockPath, err = a.pickBackup("Save stock firmware backup", "Thumby stock", ".uf2", stockBackupFilter)
+		if err != nil || backups.StockPath == "" {
+			return "", err
+		}
 	}
 	// Re-read and validate after the dialog, even when the same file was already checked.
 	im, err := a.game.Package(firmwareBundle(), a.path, settings)
@@ -241,7 +243,10 @@ func (a *App) Flash(revision int, settings device.Settings) (string, error) {
 	}
 	a.board = nil
 	var result string
-	err = a.client.Flash(b, im, root, a.progress(&result))
+	err = a.client.Flash(b, im, backups, a.progress(&result))
+	if errors.Is(err, device.ErrBackupCanceled) {
+		return "", nil
+	}
 	return result, err
 }
 
@@ -250,6 +255,41 @@ func (a *App) progress(last *string) device.Progress {
 }
 
 var saveFileFilter = wr.FileFilter{DisplayName: "Game Boy save", Pattern: "*.sav;*.SAV"}
+
+var stockBackupFilter = wr.FileFilter{DisplayName: "Thumby firmware backup", Pattern: "*.uf2;*.UF2"}
+
+func (a *App) pickBackup(title, name, ext string, filter wr.FileFilter) (string, error) {
+	filename := name + " backup " + time.Now().Format("2006-01-02 150405") + ext
+	path, err := a.ui.save(a.ctx, wr.SaveDialogOptions{
+		Title: title, DefaultFilename: filename, Filters: []wr.FileFilter{filter}, CanCreateDirectories: true,
+	})
+	if err != nil || path == "" {
+		return "", err
+	}
+	base := filepath.Base(path)
+	if runtime.GOOS == "windows" && base != strings.TrimRight(base, " .") {
+		return "", errors.New("choose a filename without trailing spaces or dots")
+	}
+	switch actual := strings.ToLower(filepath.Ext(base)); actual {
+	case "":
+		path += ext
+	case ext:
+	default:
+		return "", fmt.Errorf("choose a %s backup filename", ext)
+	}
+	if _, err := os.Lstat(path); err == nil {
+		return "", errors.New("choose a new filename for the backup")
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	return path, nil
+}
+
+func (a *App) saveBackupPicker(name string) device.SaveBackupPicker {
+	return func() (string, error) {
+		return a.pickBackup("Back up the current save", strings.TrimSuffix(name, filepath.Ext(name)), ".sav", saveFileFilter)
+	}
+}
 
 func uploadFilters() []wr.FileFilter {
 	// Wails passes filters to UTType on macOS. A wildcard is not an extension.
@@ -325,13 +365,10 @@ func (a *App) Upload(revision int) (string, error) {
 		return "", err
 	}
 	msg := "Upload " + filepath.Base(path) + " to " + b.Game.Title + "?"
-	var root string
+	var chooseBackup device.SaveBackupPicker
 	if b.HasSave() {
-		root, err = a.ui.recovery()
-		if err != nil {
-			return "", err
-		}
-		msg += "\nThis replaces the current save. A verified backup will be kept in " + root + "."
+		msg += "\nIf the saves differ, choose a backup file for the current save before replacing it."
+		chooseBackup = a.saveBackupPicker(b.Game.SaveName)
 	}
 	ok, err := a.confirm("Upload save", msg+restart)
 	if err != nil || !ok {
@@ -339,6 +376,9 @@ func (a *App) Upload(revision int) (string, error) {
 	}
 	a.board = nil
 	var result string
-	err = a.client.Upload(b, save, root, a.progress(&result))
+	err = a.client.Upload(b, save, chooseBackup, a.progress(&result))
+	if errors.Is(err, device.ErrBackupCanceled) {
+		return "", nil
+	}
 	return result, err
 }

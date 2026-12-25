@@ -34,7 +34,7 @@ func (l *link) raw(code string) (string, error) {
 	return strings.TrimSpace(data), nil
 }
 
-func (l *link) preserveStock(root, usbSerial string, report Progress, sleep func(time.Duration)) (string, error) {
+func (l *link) identifyStock(usbSerial string, sleep func(time.Duration)) (string, error) {
 	if err := l.send("\r\x03\x03"); err != nil {
 		return "", err
 	}
@@ -66,7 +66,11 @@ func (l *link) preserveStock(root, usbSerial string, report Progress, sleep func
 	if usbSerial != "" && !strings.EqualFold(usbSerial, id) {
 		return "", errors.New("stock Thumby identifier does not match the USB serial. No firmware written")
 	}
-	id = strings.ToUpper(id)
+	return strings.ToUpper(id), nil
+}
+
+// Read twice before creating a restorable UF2 from the entire device.
+func (l *link) stockBackup(report Progress) ([]byte, error) {
 	data := make([]byte, FlashSize)
 	var page [4096]byte
 	for pass := 1; pass <= 2; pass++ {
@@ -76,23 +80,20 @@ func (l *link) preserveStock(root, usbSerial string, report Progress, sleep func
 			}
 			line, e := l.raw(fmt.Sprintf("print(ubinascii.hexlify(uctypes.bytes_at(%d,4096)).decode())", 0x10000000+i))
 			if e != nil {
-				return "", e
+				return nil, e
 			}
 			if len(line) != len(page)*2 {
-				return "", errors.New("incomplete stock firmware response")
+				return nil, errors.New("incomplete stock firmware response")
 			}
 			if _, e = hex.Decode(page[:], []byte(line)); e != nil {
-				return "", errors.New("invalid stock firmware response")
+				return nil, errors.New("invalid stock firmware response")
 			}
 			if pass == 1 {
 				copy(data[i:], page[:])
 			} else if !bytes.Equal(page[:], data[i:i+len(page)]) {
-				return "", errors.New("stock backup reads differ. Stopping")
+				return nil, errors.New("stock backup reads differ. Stopping")
 			}
 		}
 	}
-	if err = backup(root, id, data); err != nil {
-		return "", err
-	}
-	return id, nil
+	return uf2(data, nil)
 }

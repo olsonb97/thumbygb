@@ -95,8 +95,21 @@ output { text-align: right; font-size: 13px; font-weight: 650; color: var(--teal
 .controls div + div { border-left: 1px solid #90b8af; }
 dt { font-weight: 700; font-size: 12px; }
 dd { font-weight: 650; font-size: 13px; margin-top: 2px; }
-.flash-actions { display: grid; gap: 6px; }
-#flash { width: 100%; min-height: 40px; color: white; background: var(--teal); border-color: var(--teal); }
+.flash-actions { display: grid; gap: 8px; }
+.flash-row { display: flex; align-items: stretch; gap: 8px; }
+.stock-backup {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 8px;
+  font-size: 13px;
+  background: #f0f4f6;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+}
+.stock-backup input { flex: 0 0 15px; width: 15px; height: 15px; }
+#flash { flex: 1; min-height: 40px; color: white; background: var(--teal); border-color: var(--teal); }
 #flash:hover:enabled { background: #00554c; }
 #flash:disabled { background: #e2e9ed; color: #5e6e7e; border-color: var(--line); }
 

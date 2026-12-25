@@ -2,9 +2,7 @@ package device
 
 import (
 	"bytes"
-	"crypto/sha256"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -31,7 +29,7 @@ func TestBothSlots(t *testing.T) {
 			t.Fatal("wrong active slot")
 		}
 		pages := bytes.Clone(s.flash[SaveOffset:])
-		if err := s.client.Flash(s.find(), testImage(0x305), "", ignore); err != nil {
+		if err := s.client.Flash(s.find(), testImage(0x305), FlashBackups{}, ignore); err != nil {
 			t.Fatal(err)
 		}
 		if !bytes.Equal(pages, s.flash[SaveOffset:]) {
@@ -54,7 +52,7 @@ func TestStoppedRecoveryIsReadOnly(t *testing.T) {
 	if !bytes.Equal(mustRead(t, dst), sampleSave()) {
 		t.Fatal("incorrect rescue data")
 	}
-	if s.client.Flash(b, testImage(5), "", ignore) == nil || s.client.Upload(b, sampleSave(), "", ignore) == nil || s.writes != 0 || s.boot {
+	if s.client.Flash(b, testImage(5), FlashBackups{}, ignore) == nil || s.client.Upload(b, sampleSave(), nil, ignore) == nil || s.writes != 0 || s.boot {
 		t.Fatal("allowed a write while halted")
 	}
 }
@@ -63,25 +61,17 @@ func TestBackupFailurePreservesDevice(t *testing.T) {
 	for _, stock := range []bool{false, true} {
 		s := newBoard(t, stock)
 		before := bytes.Clone(s.flash)
-		root := t.TempDir()
-		data, ext := sampleSave(), ".sav"
-		if stock {
-			data, ext = before, ".uf2"
-		}
-		p := filepath.Join(root, s.id, fmt.Sprintf("%x%s", sha256.Sum256(data), ext))
-		if err := os.MkdirAll(filepath.Dir(p), 0700); err != nil {
-			t.Fatal(err)
-		}
+		p := filepath.Join(t.TempDir(), "existing.backup")
 		if err := os.WriteFile(p, []byte("existing"), 0600); err != nil {
 			t.Fatal(err)
 		}
 		var err error
 		if stock {
-			err = s.client.Flash(s.find(), testImage(5), root, ignore)
+			err = s.client.Flash(s.find(), testImage(5), FlashBackups{StockPath: p}, ignore)
 		} else {
 			newSave := sampleSave()
 			newSave[10]++
-			err = s.client.Upload(s.find(), newSave, root, ignore)
+			err = s.client.Upload(s.find(), newSave, func() (string, error) { return p, nil }, ignore)
 		}
 		if err == nil || s.boot || s.writes != 0 || !bytes.Equal(s.flash, before) || string(mustRead(t, p)) != "existing" {
 			t.Fatal("backup failure was not handled safely", err)

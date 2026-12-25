@@ -9,13 +9,13 @@ interface FlashSettings {
   Profile: Record<string, number>
 }
 interface FileChoice { Name: string; Problem: string }
-interface DeviceState { Device: string; Connected: boolean; Ready: boolean; CanDownload: boolean; Revision: number }
+interface DeviceState { Device: string; Connected: boolean; Ready: boolean; CanDownload: boolean; Stock: boolean; Revision: number }
 interface Window {
   go: { main: { App: {
     Games(): Promise<Game[]>
     Poll(): Promise<DeviceState>
     Choose(index: number, browse: boolean): Promise<FileChoice>
-    Flash(revision: number, settings: FlashSettings): Promise<string>
+    Flash(revision: number, settings: FlashSettings, backupStock: boolean): Promise<string>
     Download(revision: number): Promise<string>
     Upload(revision: number): Promise<string>
   } } }
@@ -30,6 +30,8 @@ const grayscale = element<HTMLSelectElement>("grayscale")
 const profileFields = element("profile-fields")
 const profileInputs = new Map<string, HTMLInputElement>()
 const flash = element<HTMLButtonElement>("flash")
+const backupChoice = element("stock-backup-choice")
+const backup = element<HTMLInputElement>("stock-backup")
 const download = element<HTMLButtonElement>("download")
 const upload = element<HTMLButtonElement>("upload")
 const device = element("device")
@@ -40,6 +42,7 @@ const saveState = element("save-state")
 const saveStatus = element("save-status")
 let games: Game[] = []
 let deviceState: DeviceState | undefined
+let stockRevision: number | undefined
 let activeStatus: HTMLElement | undefined
 let discovery: Promise<void> | undefined
 let file: FileChoice | undefined
@@ -55,6 +58,10 @@ function update() {
   download.disabled = busy || !deviceState?.CanDownload
   upload.disabled = busy || !deviceState?.Ready
   const valid = !!file?.Name && !file.Problem
+  const stock = !!deviceState?.Stock
+  backupChoice.hidden = !stock
+  backup.disabled = busy
+  flash.textContent = stock && backup.checked ? "Back up and flash" : "Flash to Thumby"
   flash.disabled = busy || !valid || !game || !deviceState?.Connected
   fileLabel.textContent = file?.Name
     ? (valid ? "✓  " : "✕  ") + file.Name
@@ -81,6 +88,8 @@ function poll() {
   if (activeStatus || discovery) return
   discovery = window.go.main.App.Poll().then(state => {
     deviceState = state
+    if (state.Stock && state.Revision !== stockRevision) backup.checked = true
+    stockRevision = state.Stock ? state.Revision : undefined
     device.textContent = state.Device
     device.classList.remove("error")
   }).catch(error => {
@@ -178,12 +187,14 @@ window.addEventListener("DOMContentLoaded", async () => {
       choose(false)
     }
     browse.onclick = () => choose(true)
+    backup.onchange = update
     flash.onclick = () => {
       const settings: FlashSettings = {
         Firmware: { Sound: sound.checked && !sound.disabled, TemporalGray: grayscale.value === "temporal" },
         Profile: Object.fromEntries(Array.from(profileInputs, ([id, input]) => [id, input.valueAsNumber])),
       }
-      void perform(flashStatus, revision => api.Flash(revision, settings))
+      const backupStock = !!deviceState?.Stock && backup.checked
+      void perform(flashStatus, revision => api.Flash(revision, settings, backupStock))
     }
     upload.onclick = () => perform(saveStatus, revision => api.Upload(revision))
     download.onclick = () => perform(saveStatus, revision => api.Download(revision))

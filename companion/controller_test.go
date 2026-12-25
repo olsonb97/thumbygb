@@ -19,7 +19,7 @@ type fakeClient struct {
 	board    device.Board
 	download string
 	upload   []byte
-	recovery string
+	backup   string
 	image    *device.Image
 }
 
@@ -29,20 +29,31 @@ func (c *fakeClient) Download(_ device.Board, path string, _ os.FileInfo, report
 	report("Reading save")
 	return nil
 }
-func (c *fakeClient) Upload(_ device.Board, save []byte, dir string, report device.Progress) error {
-	c.upload, c.recovery = save, dir
+func (c *fakeClient) Upload(_ device.Board, save []byte, pick device.SaveBackupPicker, report device.Progress) error {
+	if pick != nil {
+		path, err := pick()
+		if err != nil {
+			return err
+		}
+		if path == "" {
+			return device.ErrBackupCanceled
+		}
+		c.backup = path
+	}
+	c.upload = save
 	report("Uploaded")
 	return nil
 }
-func (c *fakeClient) Flash(_ device.Board, im *device.Image, dir string, report device.Progress) error {
-	c.image, c.recovery = im, dir
+func (c *fakeClient) Flash(_ device.Board, im *device.Image, backups device.FlashBackups, report device.Progress) error {
+	c.image, c.backup = im, backups.StockPath
 	report("Verified")
 	return nil
 }
 
 type dialogs struct {
 	open, save, choice, question, dir string
-	events                            int
+	events, picks                     int
+	lastPicker                        wr.SaveDialogOptions
 }
 
 func setup(t *testing.T) (*App, *fakeClient, *dialogs) {
@@ -54,10 +65,13 @@ func setup(t *testing.T) (*App, *fakeClient, *dialogs) {
 	a.startup(context.Background())
 	a.client = c
 	a.ui = desktop{
-		open:     func(context.Context, wr.OpenDialogOptions) (string, error) { return d.open, nil },
-		save:     func(context.Context, wr.SaveDialogOptions) (string, error) { return d.save, nil },
-		recovery: func() (string, error) { return d.dir, nil },
-		emit:     func(context.Context, string, ...interface{}) { d.events++ },
+		open: func(context.Context, wr.OpenDialogOptions) (string, error) { return d.open, nil },
+		save: func(_ context.Context, options wr.SaveDialogOptions) (string, error) {
+			d.picks++
+			d.lastPicker = options
+			return d.save, nil
+		},
+		emit: func(context.Context, string, ...interface{}) { d.events++ },
 		message: func(_ context.Context, o wr.MessageDialogOptions) (string, error) {
 			if o.DefaultButton != "No" || o.CancelButton != "No" {
 				t.Fatal("unsafe confirmation defaults")
@@ -93,7 +107,7 @@ func TestTargetChangeWhilePolling(t *testing.T) {
 	if _, err := a.Upload(state.Revision); !errors.Is(err, errDeviceChanged) {
 		t.Fatal(err)
 	}
-	if _, err := a.Flash(state.Revision, testSettings(100, false)); !errors.Is(err, errDeviceChanged) {
+	if _, err := a.Flash(state.Revision, testSettings(100, false), false); !errors.Is(err, errDeviceChanged) {
 		t.Fatal(err)
 	}
 	if _, err := a.Download(state.Revision); !errors.Is(err, errDeviceChanged) {
@@ -146,11 +160,12 @@ func TestSaveDialogsWithoutROM(t *testing.T) {
 	if err := os.WriteFile(d.open, save, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := a.Upload(rev); err != nil || c.upload != nil || !strings.Contains(d.question, d.dir) {
+	if _, err := a.Upload(rev); err != nil || c.upload != nil || !strings.Contains(d.question, "choose a backup file") {
 		t.Fatal(err, d.question)
 	}
 	d.choice = "Yes"
-	if msg, err := a.Upload(rev); err != nil || msg != "Uploaded" || !bytes.Equal(c.upload, save) || c.recovery != d.dir || d.events != 2 {
+	d.save = filepath.Join(d.dir, "old.sav")
+	if msg, err := a.Upload(rev); err != nil || msg != "Uploaded" || !bytes.Equal(c.upload, save) || c.backup != d.save || d.lastPicker.Title != "Back up the current save" || d.events != 2 {
 		t.Fatal(err, msg)
 	}
 	if _, err := a.Upload(rev); err == nil {
@@ -183,7 +198,7 @@ func TestROMAndConfirmation(t *testing.T) {
 	if err != nil || choice.Name != "wrong.gb" || choice.Problem == "" || a.game != nil || a.path != "" {
 		t.Fatal("invalid ROM must show its filename and clear the previous selection", choice, err)
 	}
-	if _, err := a.Flash(state.Revision, testSettings(100, false)); err == nil || c.image != nil {
+	if _, err := a.Flash(state.Revision, testSettings(100, false), false); err == nil || c.image != nil {
 		t.Fatal("rejected ROM enabled flashing")
 	}
 	// A private test profile never enters the production list.
@@ -192,23 +207,23 @@ func TestROMAndConfirmation(t *testing.T) {
 	a.game, a.path = &game, d.open
 	c.board.Game = &game
 	state, _ = a.Poll()
-	if _, err := a.Flash(state.Revision, testSettings(110, true)); err == nil {
+	if _, err := a.Flash(state.Revision, testSettings(110, true), false); err == nil {
 		t.Fatal("zoom out of range")
 	}
-	if _, err := a.Flash(state.Revision, testSettings(50, true)); err != nil || c.image != nil {
+	if _, err := a.Flash(state.Revision, testSettings(50, true), false); err != nil || c.image != nil {
 		t.Fatal("cancelled flash", err)
 	}
 	d.choice = "Yes"
 	if err := os.WriteFile(a.path, []byte("changed"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := a.Flash(state.Revision, testSettings(50, true)); err == nil || c.image != nil {
+	if _, err := a.Flash(state.Revision, testSettings(50, true), false); err == nil || c.image != nil {
 		t.Fatal("stale cartridge accepted")
 	}
 	if err := os.WriteFile(a.path, make([]byte, game.Size), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if msg, err := a.Flash(state.Revision, testSettings(50, true)); err != nil || msg != "Verified" || c.image == nil || c.image.Options != 0x505 {
+	if msg, err := a.Flash(state.Revision, testSettings(50, true), false); err != nil || msg != "Verified" || c.image == nil || c.image.Options != 0x505 {
 		t.Fatal(msg, err)
 	}
 }
@@ -225,5 +240,49 @@ func TestPackagedAssets(t *testing.T) {
 		if b, err := frontend.ReadFile("frontend/dist/" + name); err != nil || len(b) == 0 {
 			t.Fatal(name, err)
 		}
+	}
+}
+
+func TestStockBackupPickerOnlyRunsForConfirmedBackup(t *testing.T) {
+	for _, test := range []struct {
+		name, confirm, filename string
+		backup, flashed         bool
+		picks                   int
+	}{
+		{"declined flash", "No", "restore", true, false, 0},
+		{"canceled file picker", "Yes", "", true, false, 1},
+		{"backup selected", "Yes", "restore", true, true, 1},
+		{"skip backup", "Yes", "", false, true, 0},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			a, c, d := setup(t)
+			c.board.Stock = true
+			c.board.Game, c.board.Seq = nil, 0
+			state, err := a.Poll()
+			if err != nil || !state.Stock {
+				t.Fatal(state, err)
+			}
+			game := *device.Profiles[0]
+			rom := make([]byte, game.Size)
+			game.Digest = fmt.Sprintf("%x", sha256.Sum256(rom))
+			a.game, a.path = &game, filepath.Join(d.dir, "game.gb")
+			if err := os.WriteFile(a.path, rom, 0600); err != nil {
+				t.Fatal(err)
+			}
+			d.choice = test.confirm
+			if test.filename != "" {
+				d.save = filepath.Join(d.dir, test.filename)
+			}
+			_, err = a.Flash(state.Revision, testSettings(100, false), test.backup)
+			if err != nil || (c.image != nil) != test.flashed || d.picks != test.picks {
+				t.Fatal(err, c.image != nil, d.picks)
+			}
+			if test.flashed && test.backup && (c.backup != d.save+".uf2" || !strings.HasSuffix(d.lastPicker.DefaultFilename, ".uf2")) {
+				t.Fatal("invalid backup file or suggested name", c.backup, d.lastPicker)
+			}
+			if test.flashed && !test.backup && (c.backup != "" || !strings.Contains(d.question, "erases the original firmware and files")) {
+				t.Fatal("unexpected skip backup handling", c.backup, d.question)
+			}
+		})
 	}
 }

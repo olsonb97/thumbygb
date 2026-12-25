@@ -90,24 +90,35 @@ func (c *Client) Download(b Board, path string, previous os.FileInfo, report Pro
 	return writeFile(path, save, previous)
 }
 
-// A transfer is either an install/update or a save-only upload.
-type transfer struct {
-	image    *Image
-	upload   []byte
-	recovery string
+// SaveBackupPicker is called only when the installed save would change.
+// Returning an empty path cancels the transfer before the device reboots.
+type SaveBackupPicker func() (string, error)
+
+var ErrBackupCanceled = errors.New("backup canceled")
+
+type FlashBackups struct {
+	StockPath string
+	Save      SaveBackupPicker
 }
 
-func (c *Client) Flash(b Board, im *Image, recovery string, report Progress) error {
+type transfer struct {
+	image   *Image
+	upload  []byte
+	backups FlashBackups
+}
+
+func (c *Client) Flash(b Board, im *Image, backups FlashBackups, report Progress) error {
 	if im == nil || len(im.Data) != GameEnd || im.Game == nil {
 		return errors.New("missing cartridge")
 	}
-	return c.transfer(b, transfer{image: im, recovery: recovery}, report)
+	return c.transfer(b, transfer{image: im, backups: backups}, report)
 }
-func (c *Client) Upload(b Board, save []byte, recovery string, report Progress) error {
+
+func (c *Client) Upload(b Board, save []byte, chooseBackup SaveBackupPicker, report Progress) error {
 	if !b.Ready() || !b.Game.Valid(save) {
 		return errors.New("invalid save or device not ready")
 	}
-	return c.transfer(b, transfer{upload: save, recovery: recovery}, report)
+	return c.transfer(b, transfer{upload: save, backups: FlashBackups{Save: chooseBackup}}, report)
 }
 
 func (c *Client) transfer(b Board, t transfer, report Progress) error {
@@ -129,10 +140,7 @@ func (c *Client) transfer(b Board, t transfer, report Progress) error {
 	var before metadata
 	var current []byte
 	if b.Stock {
-		if t.recovery == "" {
-			return errors.New("missing recovery folder")
-		}
-		b.Serial, err = l.preserveStock(t.recovery, b.USBSerial, report, c.sleep)
+		b.Serial, err = l.identifyStock(b.USBSerial, c.sleep)
 	} else {
 		before, current, err = l.inspect(b, report)
 	}
@@ -165,13 +173,28 @@ func (c *Client) transfer(b Board, t transfer, report Progress) error {
 	if err != nil {
 		return err
 	}
-	if current != nil && !bytes.Equal(current, save) {
-		report("Backing up the current save…")
-		base, err := recoveryPath(t.recovery, b.Serial, current)
+	if b.Stock && t.backups.StockPath != "" {
+		restore, err := l.stockBackup(report)
 		if err != nil {
 			return err
 		}
-		if err := preserve(base+".sav", current); err != nil {
+		if err := writeFile(t.backups.StockPath, restore, nil); err != nil {
+			return fmt.Errorf("could not save the stock firmware backup: %w", err)
+		}
+	}
+	if current != nil && !bytes.Equal(current, save) {
+		if t.backups.Save == nil {
+			return errors.New("choose a backup file before replacing the current save")
+		}
+		path, err := t.backups.Save()
+		if err != nil {
+			return err
+		}
+		if path == "" {
+			return ErrBackupCanceled
+		}
+		report("Backing up the current save…")
+		if err := writeFile(path, current, nil); err != nil {
 			return fmt.Errorf("could not back up the existing save. No data written to the Thumby: %w", err)
 		}
 	}

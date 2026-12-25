@@ -53,10 +53,15 @@
       <div><dt>Select</dt><dd>Hold A + B</dd></div>
       <div><dt>Save</dt><dd>In-game menu</dd></div>
     </dl>
-    <div class="flash-actions">
+    <section class="flash-actions" aria-label="Flash">
       <p id="status" class="status" role="status"></p>
-      <button id="flash" disabled>Flash to Thumby</button>
-    </div>
+      <div class="flash-row">
+        <label id="stock-backup-choice" class="stock-backup" hidden>
+          <input type="checkbox" id="stock-backup" checked>Back up stock firmware
+        </label>
+        <button id="flash" disabled>Flash to Thumby</button>
+      </div>
+    </section>
   </section>
 
   <aside class="panel device-panel" aria-labelledby="device-heading">
