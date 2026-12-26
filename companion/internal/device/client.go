@@ -220,7 +220,7 @@ func (c *Client) transfer(b Board, t transfer, report Progress) error {
 		if err := l.confirmBoard(b); err != nil {
 			return err
 		}
-		if err := l.rebootToBootloader(); err != nil {
+		if err := l.rebootToBootloader(b); err != nil {
 			return err
 		}
 	}
@@ -249,13 +249,17 @@ func (c *Client) transfer(b Board, t transfer, report Progress) error {
 	return nil
 }
 
-func (l *link) rebootToBootloader() error {
-	reply, err := l.ask("BOOT")
+func (l *link) rebootToBootloader(b Board) error {
+	cmd := "BOOT"
+	if b.guardBoot {
+		cmd = fmt.Sprintf("BOOT %d", b.Seq)
+	}
+	reply, err := l.ask(cmd)
 	if err != nil {
 		return err
 	}
 	if reply != "BOOT" {
-		return errors.New("boot request declined. Wait for saving to finish")
+		return errors.New("the save changed or is still being written. Check the Thumby and retry")
 	}
 	return nil
 }

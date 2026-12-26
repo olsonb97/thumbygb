@@ -242,6 +242,9 @@ func (c *console) Write(b []byte) (int, error) {
 		if s.dump {
 			dump = " dump=1"
 		}
+		if s.fault == "commit before reboot" || s.fault == "guarded" {
+			dump += " guard=1"
+		}
 		fmt.Fprintf(&c.in, "THGB1 %s seq=%d dirty=%s%s stopped=%d%s\r\n", s.id, seq, dirty, game, stopped, dump)
 	case cmd == "TGB DUMP\n":
 		if !s.dump && !s.reader {
@@ -286,7 +289,15 @@ func (c *console) Write(b []byte) (int, error) {
 			s.commit(SaveOffset, seq+1)
 		}
 		fmt.Fprintf(&c.in, "%x\r\n", row)
-	case cmd == "TGB BOOT\n":
+	case cmd == "TGB BOOT\n" || strings.HasPrefix(cmd, "TGB BOOT "):
+		if s.fault == "commit before reboot" {
+			seq++
+			s.commit(SaveOffset, seq)
+		}
+		if (s.fault == "commit before reboot" || s.fault == "guarded") && cmd != fmt.Sprintf("TGB BOOT %d\n", seq) {
+			c.in.WriteString("BUSY\n")
+			break
+		}
 		if s.fault == "busy" {
 			c.in.WriteString("BUSY\n")
 			break
@@ -504,6 +515,18 @@ func TestInstallAndSaves(t *testing.T) {
 }
 
 func TestAbortBeforeWriting(t *testing.T) {
+	t.Run("save committed between status and reboot", func(t *testing.T) {
+		s := newBoard(t, false)
+		s.fault = "commit before reboot"
+		b := s.find()
+		incoming := sampleSave()
+		incoming[100]++
+		pick := func() (string, error) { return filepath.Join(t.TempDir(), "previous.sav"), nil }
+		err := s.client.Upload(b, incoming, pick, ignore)
+		if !b.guardBoot || err == nil || s.boot || s.writes != 0 || s.find().Seq != b.Seq+1 {
+			t.Fatal("newer save was not protected", err)
+		}
+	})
 	t.Run("stock USB serial mismatch", func(t *testing.T) {
 		s := newBoard(t, true)
 		s.ep.USBSerial = "FEDCBA9876543210"
@@ -533,12 +556,12 @@ func TestAbortBeforeWriting(t *testing.T) {
 }
 
 func TestRestartVerification(t *testing.T) {
-	for _, fault := range []string{"firmware", "wrong board", "readback", "rollback", "legacy"} {
+	for _, fault := range []string{"firmware", "wrong board", "readback", "rollback", "legacy", "guarded"} {
 		t.Run(fault, func(t *testing.T) {
 			s := newBoard(t, false)
 			s.fault = fault
 			err := s.client.Flash(s.find(), testImage(5), nil, ignore)
-			if s.writes != 1 || (err == nil) != (fault == "legacy") {
+			if s.writes != 1 || (err == nil) != (fault == "legacy" || fault == "guarded") {
 				t.Fatal("unexpected verification result", err)
 			}
 		})

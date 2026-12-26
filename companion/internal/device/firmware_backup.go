@@ -189,7 +189,7 @@ func (c *Client) rebootInstalled(b Board) (metadata, error) {
 	if err := l.confirmBoard(b); err != nil {
 		return metadata{}, err
 	}
-	if err := l.rebootToBootloader(); err != nil {
+	if err := l.rebootToBootloader(b); err != nil {
 		return metadata{}, err
 	}
 	return before, nil

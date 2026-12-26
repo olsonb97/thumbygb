@@ -237,6 +237,8 @@ func (a *App) Flash(revision int, settings device.Settings) (string, error) {
 	// Re-read and validate after the dialog, even when the same file was already checked.
 	im, err := a.game.Package(firmwareBundle(), a.path, settings)
 	if err != nil {
+		a.game, a.path = nil, ""
+		a.ui.emit(a.ctx, "selection-invalid", "Choose the game file again.")
 		return "", err
 	}
 	a.board = nil
@@ -320,7 +322,11 @@ func (a *App) RestoreFirmware(revision int) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	msg := fmt.Sprintf("Verified %s.\n\nRestore %s to your Thumby now? This replaces all current files and saves.", backup.Firmware, filepath.Base(path))
+	verified := "Verified " + backup.Firmware + "."
+	if backup.Firmware == "Stock firmware" {
+		verified = "Stock firmware recognized. Individual files and saves cannot be verified."
+	}
+	msg := fmt.Sprintf("%s\n\nRestore %s to your Thumby now? This replaces all current files and saves.", verified, filepath.Base(path))
 	ok, err = a.confirm("Verified firmware backup", msg)
 	if err != nil || !ok {
 		return "", err

@@ -178,6 +178,7 @@ type Board struct {
 	Seq            uint32
 	Dirty, Stopped bool
 	Dump           bool
+	guardBoot      bool
 	Boot           volume
 }
 
@@ -263,6 +264,7 @@ func (l *link) identifyPoll(ep endpoint, previous *Board) (Board, error) {
 	b.Dirty = kv["dirty"] == "1"
 	b.Stopped = kv["stopped"] == "1"
 	b.Dump = kv["dump"] == "1"
+	b.guardBoot = kv["guard"] == "1"
 	b.Seq, err = number(kv["seq"], 10)
 	if err != nil {
 		return b, err

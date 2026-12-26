@@ -231,6 +231,13 @@ window.addEventListener("DOMContentLoaded", async () => {
     window.runtime.EventsOn("progress", value => {
       if (activeStatus) message(activeStatus, value)
     })
+    window.runtime.EventsOn("selection-invalid", problem => {
+      if (!file) return
+      file = { Name: file.Name, Problem: problem, GameID: null }
+      game = undefined
+      showProfileSettings()
+      update()
+    })
     games = await api.Games()
     showSupportedGames()
     sound.onchange = grayscale.onchange = () => message(flashStatus, "")

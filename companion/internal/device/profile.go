@@ -54,6 +54,8 @@ var Profiles = []*Profile{{
 		"1b16d87b06b962e494d445786e52994109af130f687fe810639a12f4e51a0a1e", // 34 px experiment
 		"68586b4bc64c33df9b60ff1a37a3dccfeff437157e20ae6bca43be5aa3deab0d", // Global grayscale experiment
 		"2738d2ac8ee847c745c324f5fc2fe95fbceec3b06a90d003dc7c421ef044dcef", // First 0.3.0 backup build
+		"c5177a5e64c1bebef0d3fd582790d0f1e3cbc2377083f219894796ce77dee9f8", // 0.3.0 development build bef960e
+		"f50911df9545e9419fc922b6e958e861a968470a73fcfc0c671af168190359f7", // Last dated 0.3.0 test build
 	},
 	Changes: []string{
 		"Dialogue wraps across the full screen.",

@@ -6,6 +6,9 @@ include("$ENV{PICO_SDK_PATH}/external/pico_sdk_import.cmake")
 project(ThumbyGB C CXX ASM)
 pico_sdk_init()
 
+# Restore identifies the firmware by its bytes, including SDK metadata.
+add_compile_definitions(PICO_NO_BI_PROGRAM_BUILD_DATE=1)
+
 set(THUMBY_PROFILE yellow CACHE STRING "Game profile to build")
 set(PROFILE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/profiles/${THUMBY_PROFILE}")
 if(NOT THUMBY_PROFILE MATCHES "^[a-z][a-z0-9_-]*$" OR NOT EXISTS "${PROFILE_DIR}/firmware.cmake")

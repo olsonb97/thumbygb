@@ -114,6 +114,11 @@ func activeSave(flash []byte, game *Profile) (seq uint32, data []byte, valid boo
 	for offset := SaveOffset; offset < FlashSize; offset += 0x10000 {
 		page := flash[offset:]
 		if read(page) == 0xffffffff {
+			// An interrupted write may leave intact data behind an erased header.
+			const used = 4096 + SaveSize
+			if bytes.Count(page[:used], []byte{0xff}) != used {
+				empty = false
+			}
 			continue
 		}
 		empty = false

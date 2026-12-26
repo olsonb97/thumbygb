@@ -34,6 +34,10 @@ struct Game {
     unsigned layout_frame, scene_start, hold_ticks;
 };
 extern struct Game g;
+// Yellow may calculate multiple valid checksums during one in-game save.
+static inline bool save_writing(void) {
+    return g.stamp && g.frames - g.stamp < 5;
+}
 int machine_init(const uint8_t *rom, const uint8_t *save, unsigned options);
 void tick(unsigned buttons);
 void draw(void);

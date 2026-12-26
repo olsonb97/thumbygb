@@ -181,7 +181,7 @@ static inline bool profile_visible(unsigned y) {
 }
 
 static inline void profile_write(uint_fast32_t a) {
-    // Bank zero is temporary picture data. The game writes the main checksum last.
+    // Bank zero is scratch space. A single save writes the main checksum three times.
     if (a >= 0x2000)
         g.stamp = g.frames;
     if (a == 0x3523)

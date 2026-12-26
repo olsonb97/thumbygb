@@ -1,4 +1,5 @@
 #include "pixels.h"
+#include <setjmp.h>
 #include <string.h>
 #if ENABLE_SOUND
 #include "playback.h"
@@ -24,6 +25,7 @@ void use_full_raster(int enable) {
 #include "peanut_gb.h"
 struct Game g;
 static struct gb_s chip;
+static jmp_buf fault_handler;
 static uint8_t bank0[0x4000];
 
 static uint8_t readrom(struct gb_s *p, const uint_fast32_t a) {
@@ -39,8 +41,10 @@ static void writeram(struct gb_s *p, const uint_fast32_t a, const uint8_t d) {
     profile_write(a);
 }
 
-static void error(struct gb_s *p, const enum gb_error_e e, const uint16_t pc) {
+static _Noreturn void error(struct gb_s *p, const enum gb_error_e e, const uint16_t pc) {
     g.fault = pc ? pc : 1;
+    // Peanut-GB requires its error callback to leave the emulator.
+    longjmp(fault_handler, 1);
 }
 
 static void line(struct gb_s *p, const uint8_t *data, const uint_fast8_t y) {
@@ -59,6 +63,8 @@ int machine_init(const uint8_t *rom, const uint8_t *save, unsigned options) {
         memcpy(g.save, save, SAVE_SIZE);
     else
         memset(g.save, 255, SAVE_SIZE);
+    if (setjmp(fault_handler))
+        return -1;
     int r = gb_init(&chip, readrom, readram, writeram, error, NULL);
     if (r)
         return r;
@@ -79,6 +85,8 @@ static void advance(unsigned buttons) {
     profile_before(buttons);
     chip.direct.joypad = (uint8_t)~buttons;
     g.ready = 0;
+    if (setjmp(fault_handler))
+        return;
     gb_run_frame(&chip);
     g.frames++;
     g.pc = chip.cpu_reg.pc.reg;

@@ -235,12 +235,13 @@ func TestROMAndConfirmation(t *testing.T) {
 	if err := os.WriteFile(a.path, []byte("changed"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := a.Flash(state.Revision, testSettings(50, true)); err == nil || c.image != nil {
+	if _, err := a.Flash(state.Revision, testSettings(50, true)); err == nil || c.image != nil || a.game != nil || a.path != "" {
 		t.Fatal("stale cartridge accepted")
 	}
-	if err := os.WriteFile(a.path, make([]byte, game.Size), 0600); err != nil {
+	if err := os.WriteFile(d.open, make([]byte, game.Size), 0600); err != nil {
 		t.Fatal(err)
 	}
+	a.game, a.path = &game, d.open
 	if msg, err := a.Flash(state.Revision, testSettings(50, true)); err != nil || msg != "Verified" || c.image == nil || c.image.Options != 0x505 {
 		t.Fatal(msg, err)
 	}
