@@ -16,7 +16,7 @@ if (!$ClientOnly) {
     try {
         $env:PICO_SDK_PATH = (Resolve-Path -LiteralPath $PicoSdk).Path
         if ($ArmBin) { $env:Path = "$ArmBin;$oldPath" }
-        cmake -S $PSScriptRoot -B $BuildDir -G Ninja -DCMAKE_BUILD_TYPE=Release
+        cmake -S $PSScriptRoot -B $BuildDir -G Ninja -DCMAKE_BUILD_TYPE=Release -DTHUMBY_PROFILE=yellow
         if ($LASTEXITCODE) { throw 'CMake configuration failed.' }
         cmake --build $BuildDir --parallel
         if ($LASTEXITCODE) { throw 'Firmware build failed.' }

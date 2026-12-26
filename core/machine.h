@@ -3,11 +3,18 @@
 #include <stdint.h>
 #include <stddef.h>
 #include "crc32.h"
+#if ENABLE_SOUND
+#include "minigb_apu.h"
+void machine_audio_frame(audio_sample_t *samples);
+#endif
 
 enum { BTN_A = 1, BTN_B = 2, SEL = 4, START = 8, RIGHT = 16, LEFT = 32, UP = 64, DOWN = 128 };
 #ifndef THGB_ROM_BYTES
-#define THGB_ROM_BYTES 1048576
+#error "Compile with the cartridge size from the profile"
 #endif
+_Static_assert(THGB_ROM_BYTES >= 32768 && THGB_ROM_BYTES <= 1048576 &&
+                   !(THGB_ROM_BYTES & (THGB_ROM_BYTES - 1)),
+               "Unsupported cartridge size");
 enum { ROM_SIZE = THGB_ROM_BYTES, SAVE_SIZE = 32768, WIDTH = 72, HEIGHT = 40, LCD_BYTES = WIDTH * HEIGHT / 8 };
 
 enum {
@@ -34,10 +41,6 @@ struct Game {
     unsigned layout_frame, scene_start, hold_ticks;
 };
 extern struct Game g;
-// Yellow may calculate multiple valid checksums during one in-game save.
-static inline bool save_writing(void) {
-    return g.stamp && g.frames - g.stamp < 5;
-}
 int machine_init(const uint8_t *rom, const uint8_t *save, unsigned options);
 void tick(unsigned buttons);
 void draw(void);

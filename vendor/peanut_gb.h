@@ -1827,12 +1827,9 @@ void __gb_step_cpu(struct gb_s *gb)
 	};
 	static const uint_fast16_t TAC_CYCLES[4] = {1024, 16, 64, 256};
 
-	/* Handle interrupts */
-	/* If gb_halt is positive, then an interrupt must have occurred by the
-	 * time we reach here, because on HALT, we jump to the next interrupt
-	 * immediately. */
-	while(gb->gb_halt || (gb->gb_ime &&
-			gb->hram_io[IO_IF] & gb->hram_io[IO_IE] & ANY_INTR))
+	/* HALT can span multiple frames. Resume only on a pending interrupt. */
+	while((gb->gb_halt || gb->gb_ime) &&
+			(gb->hram_io[IO_IF] & gb->hram_io[IO_IE] & ANY_INTR))
 	{
 		gb->gb_halt = false;
 
@@ -1876,8 +1873,8 @@ void __gb_step_cpu(struct gb_s *gb)
 		break;
 	}
 
-	/* Obtain opcode */
-	opcode = __gb_read(gb, gb->cpu_reg.pc.reg++);
+	/* Continue waiting without advancing the guest program counter. */
+	opcode = gb->gb_halt ? 0x76 : __gb_read(gb, gb->cpu_reg.pc.reg++);
 	inst_cycles = op_cycles[opcode];
 
 	/* Execute opcode */
@@ -3482,9 +3479,6 @@ void __gb_step_cpu(struct gb_s *gb)
 						!gb->display.interlace_count;
 				}
 #endif
-                                /* If halted forever, then return on VBLANK. */
-                                if(gb->gb_halt && !gb->hram_io[IO_IE])
-					break;
 			}
 			/* Start of normal Line (not in VBLANK) */
 			else if(gb->hram_io[IO_LY] < LCD_HEIGHT)
@@ -3536,8 +3530,8 @@ void __gb_step_cpu(struct gb_s *gb)
 			if (gb->counter.lcd_count < LCD_MODE3_LCD_DRAW_MIN_DURATION)
 				inst_cycles = LCD_MODE3_LCD_DRAW_MIN_DURATION - gb->counter.lcd_count;
 		}
-	} while(gb->gb_halt && (gb->hram_io[IO_IF] & gb->hram_io[IO_IE]) == 0);
-	/* If halted, loop until an interrupt occurs. */
+	} while(gb->gb_halt && !gb->gb_frame &&
+			(gb->hram_io[IO_IF] & gb->hram_io[IO_IE] & ANY_INTR) == 0);
 }
 
 void gb_run_frame(struct gb_s *gb)

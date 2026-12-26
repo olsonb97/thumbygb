@@ -141,6 +141,8 @@ static void update_square(struct minigb_apu_ctx *ctx, audio_sample_t *samples,
 
 		if (!ch2)
 			update_sweep(c);
+		if (!samples)
+			continue;
 
 		uint32_t pos = 0;
 		uint32_t prev_pos = 0;
@@ -184,7 +186,7 @@ static void update_wave(struct minigb_apu_ctx *ctx, audio_sample_t *samples)
 {
 	struct chan *c = &ctx->chans[2];
 
-	if (!c->powered || !c->enabled || !c->volume)
+	if (!c->powered || !c->enabled)
 		return;
 
 	set_note_freq(c);
@@ -194,6 +196,8 @@ static void update_wave(struct minigb_apu_ctx *ctx, audio_sample_t *samples)
 		update_len(ctx, c);
 		if (!c->enabled)
 			return;
+		if (!samples || !c->volume)
+			continue;
 
 		uint32_t pos = 0;
 		uint32_t prev_pos = 0;
@@ -250,7 +254,7 @@ static void update_noise(struct minigb_apu_ctx *ctx, audio_sample_t *samples)
 			return;
 
 		update_env(c);
-		if (!c->volume)
+		if (!samples || !c->volume)
 			continue;
 
 		uint32_t pos      = 0;
@@ -292,7 +296,8 @@ static void update_noise(struct minigb_apu_ctx *ctx, audio_sample_t *samples)
 void minigb_apu_audio_callback(struct minigb_apu_ctx *ctx,
 		audio_sample_t *stream)
 {
-	memset(stream, 0, AUDIO_SAMPLES_TOTAL * sizeof(audio_sample_t));
+	if (stream)
+		memset(stream, 0, AUDIO_SAMPLES_TOTAL * sizeof(audio_sample_t));
 	update_square(ctx, stream, 0);
 	update_square(ctx, stream, 1);
 	update_wave(ctx, stream);
@@ -516,8 +521,10 @@ void minigb_apu_audio_write(struct minigb_apu_ctx *ctx,
 void minigb_apu_audio_init(struct minigb_apu_ctx *ctx)
 {
 	/* Initialise channels and samples. */
-	memset(ctx->chans, 0, sizeof(ctx->chans));
+	memset(ctx, 0, sizeof(*ctx));
 	ctx->chans[0].val = ctx->chans[1].val = -1;
+	/* Power on before loading defaults, otherwise writes before NR52 are ignored. */
+	minigb_apu_audio_write(ctx, 0xFF26, 0x80);
 
 	/* Initialise IO registers. */
 	{

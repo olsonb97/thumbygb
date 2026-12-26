@@ -41,14 +41,21 @@ func stockFilesystem(data []byte) bool {
 	return false
 }
 
+func knownStockProgram(digest [32]byte) bool {
+	switch fmt.Sprintf("%x", digest) {
+	case "a0b1a0da47c926e59d936343567cfcc668895b02e96bc0196a4f9f27b8c50149", // Stock Thumby recovery firmware.
+		"4ea92bde580b8eb88e185fa591199ed7b28b724474127d36b1d51ee080afb3b3": // TinyCircuits' 2025-03-07 MicroPython UF2.
+		return true
+	}
+	return false
+}
+
 func verifyStockProgram(ctx context.Context, flash []byte) error {
 	if !stockFilesystem(flash[stockProgramSize:]) {
 		return errors.New("the backup does not have a recognized Thumby firmware or stock filesystem")
 	}
 	digest := sha256.Sum256(flash[:stockProgramSize])
-	switch fmt.Sprintf("%x", digest) {
-	case "a0b1a0da47c926e59d936343567cfcc668895b02e96bc0196a4f9f27b8c50149", // Stock Thumby recovery firmware.
-		"4ea92bde580b8eb88e185fa591199ed7b28b724474127d36b1d51ee080afb3b3": // TinyCircuits' 2025-03-07 MicroPython UF2.
+	if knownStockProgram(digest) {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)

@@ -1,6 +1,6 @@
 """Inspect a cartridge, seed an isolated desktop adapter, review a button trace.
 
-See PROFILES.md. This tool does not use serial, firmware packaging, or saves.
+See PROFILES.md. Inputs are read-only. The tool never opens a serial port.
 Use only trusted local adapter code. Native code runs with your permissions.
 """
 
@@ -20,7 +20,8 @@ import zlib
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
-YELLOW = "8cbaa499397e4f1a679c992ea9382a2dd7942ab398b48c19829c2d9529de47bf"
+sys.path.insert(0, str(ROOT / "companion"))
+from firmware import profiles
 # Conservative subset of the vendor core's gb_init tables. No RTC, special
 # peripherals, rumble, or MBC2 half-byte SRAM in this starting configuration.
 MAPPERS = {0: 0, 1: 1, 2: 1, 3: 1, 8: 0, 9: 0, 17: 3, 18: 3, 19: 3, 25: 5, 26: 5, 27: 5}
@@ -66,6 +67,10 @@ def initialize(folder, info):
     (folder / "identity.json").write_text(
         json.dumps(info, indent=2) + "\n", encoding="utf8"
     )
+    entry = dict(title=info["header_title"], language="", renderer=folder.name,
+                 save_name=folder.name + ".sav", save_format="", sound=False, changes=[])
+    entry.update({field: info[field] for field in ("rom_bytes", "sha256", "crc32")})
+    (folder / "profile.json").write_text(json.dumps(entry, indent=2) + "\n", encoding="utf8")
     (folder / "screens.csv").write_text(
         "view,screen,signal,trace,guest_frame,expected,observed,physical_check\n"
         "0,unclassified,default,boot,1,requires review,,\n",
@@ -73,13 +78,28 @@ def initialize(folder, info):
     )
 
 
-def compile_host(out, info, draft):
+def registered_profile(info, key=None):
+    for name, game in profiles().items():
+        if key is not None and key != name:
+            continue
+        if all(game[k] == info[k] for k in ("sha256", "crc32", "rom_bytes")):
+            return name, game
+    raise ValueError(f"Cartridge does not match {key or 'any registered profile'}")
+
+
+def compile_host(out, info, draft, key=None):
     core = ROOT / "core"
     cmd = [
         "gcc",
         "-shared",
         "-O3",
         "-DSIMULATOR",
+        "-DENABLE_SOUND=1",
+        "-DMINIGB_APU_AUDIO_FORMAT_S16SYS=1",
+        "-DAUDIO_SAMPLE_RATE=11946",
+        "-DTHGB_ROM_BYTES=" + str(info["rom_bytes"]),
+        "-DPROFILE_ROM_CRC=0x" + info["crc32"] + "u",
+        '-DPROFILE_ROM_SHA256="' + info["sha256"] + '"',
         "-I" + str(core),
         "-I" + str(ROOT / "vendor"),
     ]
@@ -87,20 +107,20 @@ def compile_host(out, info, draft):
         identity = json.loads((draft / "identity.json").read_text(encoding="utf8"))
         if identity != info:
             raise ValueError("Wrong ROM revision or changed draft identity")
-        cmd += ["-DTHGB_ROM_BYTES=" + str(info["rom_bytes"]), "-I" + str(draft)]
-        sources = [draft / "adapter.c"]
+        key = draft.name
+        folder = draft
     else:
-        if info["sha256"] != YELLOW:
-            raise ValueError("The Yellow adapter only accepts the supported English ROM")
-        folder = ROOT / "profiles" / "yellow"
-        cmd.append("-I" + str(folder))
-        sources = sorted(folder.glob("*.c"))
+        key, game = registered_profile(info, key)
+        folder = ROOT / "profiles" / game["renderer"]
+    cmd.append("-I" + str(folder))
+    sources = sorted(folder.glob("*.c"))
     dll = out / "review.dll"
     subprocess.run(
         cmd
         + [
             str(core / "machine.c"),
             str(core / "pixels.c"),
+            str(ROOT / "vendor" / "minigb_apu.c"),
             str(ROOT / "tools" / "simulator.c"),
             *map(str, sources),
             "-o",
@@ -110,6 +130,7 @@ def compile_host(out, info, draft):
     )
     host = c.CDLL(str(dll.resolve()))
     host.peek.restype = c.c_void_p
+    host.profile_key = key
     return host
 
 
@@ -131,8 +152,9 @@ def png(w, h, pixels):
 
 def capture(page, n, v, gb, lcd):
     source = gb.translate(bytes(255 - 85 * (i & 3) for i in range(256)))
+    planes = [lcd[i:i+360] for i in range(0, len(lcd), 360)]
     oled = bytes(
-        255 if lcd[(y // 8) * 72 + x] & (1 << (y % 8)) else 0
+        sum((plane[(y // 8) * 72 + x] >> (y % 8)) & 1 for plane in planes) * 255 // len(planes)
         for y in range(40)
         for x in range(72)
     )
@@ -152,15 +174,26 @@ def review(args, rom, info):
             raise ValueError("Input recording is shorter than the requested run")
     if len(buttons) < args.start:
         raise ValueError("No inputs at the requested start frame")
+    save = None
+    if args.save:
+        if args.save.stat().st_size != 32768:
+            raise ValueError("Expected a 32 KiB save")
+        save = args.save.read_bytes()
+        if len(save) != 32768:
+            raise ValueError("Save size changed while reading")
+    options = 1 | (8 if args.temporal else 0) | args.profile_bits
+    planes = (c.c_ubyte * 1080)()
     out = args.out
     out.mkdir(parents=True, exist_ok=False)
-    host = compile_host(out, info, args.draft)
+    host = compile_host(out, info, args.draft, args.profile)
     views, sample, stale = {}, 0, 0
     digest = hashlib.sha256()
     for full in (True, False):
         host.use_full_raster(int(full))
-        if host.machine_init(rom, None, 1):
+        if host.machine_init(rom, save, options):
             raise ValueError("Cartridge initialization failed")
+        if save is not None and not host.info(7):
+            raise ValueError("Save rejected by this profile")
         source, oled = host.peek(5), host.peek(6)
         draws, last, last_n, last_pic, last_lcd = 0, None, -args.every, None, None
         path = out / "reference.bin"
@@ -189,22 +222,27 @@ def review(args, rom, info):
                         "view",
                         "bank",
                         "pc",
-                        "white_pixels",
+                        "lit_subpixels" if args.temporal else "white_pixels",
                         "source_changed",
                         "oled_changed",
                         "sample",
                     )
                 )
             for n, key in enumerate(buttons, 1):
-                if host.run(1, key):
+                fault = host.run(1, key)
+                if fault:
                     raise ValueError(
-                        f"CPU fault at guest frame {n}, PC {host.info(1):04x}"
+                        f"CPU fault at guest frame {n}, PC {fault:04x}"
                     )
                 if host.info(4) == draws:
                     continue
                 draws += 1
                 v = host.info(8)
-                lcd = c.string_at(oled, 360)
+                if args.temporal:
+                    host.lcd_subframes(planes)
+                    lcd = bytes(planes)
+                else:
+                    lcd = c.string_at(oled, 360)
                 record = struct.pack("<II", n, v) + lcd
                 if not full:
                     if record != ref.read(len(record)):
@@ -243,6 +281,9 @@ def review(args, rom, info):
     if not sample:
         raise ValueError("No display update in the requested sampling interval")
     report = dict(
+        profile=host.profile_key,
+        options=options,
+        initial_save_sha256=hashlib.sha256(save).hexdigest() if save is not None else None,
         rom=info["sha256"],
         inputs=hashlib.sha256(buttons).hexdigest(),
         frames=len(buttons),
@@ -276,9 +317,13 @@ def main():
         if name == "init":
             p.add_argument("folder", type=Path)
         if name == "review":
-            group = p.add_mutually_exclusive_group(required=True)
+            group = p.add_mutually_exclusive_group()
             group.add_argument("--draft", type=Path)
-            group.add_argument("--yellow", action="store_true")
+            group.add_argument("--profile", help="Require a specific catalog key instead of auto-detection")
+            group.add_argument("--yellow", dest="profile", action="store_const", const="yellow", help=argparse.SUPPRESS)
+            p.add_argument("--temporal", action="store_true", help="Compare and preview all three OLED subframes")
+            p.add_argument("--profile-bits", type=lambda s: int(s, 0), default=0, help="Packed settings in bits 8–31")
+            p.add_argument("--save", type=Path, help="Start from a validated .sav without modifying it")
             p.add_argument("--out", type=Path, required=True)
             p.add_argument("--pad", type=Path)
             p.add_argument("--frames", type=positive)
@@ -291,6 +336,8 @@ def main():
             p.add_argument("--every", type=positive, default=120)
             p.add_argument("--limit", type=positive, default=120)
     args = cli.parse_args()
+    if args.mode == "review" and args.profile_bits & ~0xffffff00:
+        cli.error("Profile bits must fit bits 8–31")
     data, info = cartridge(args.rom)
     if args.mode == "inspect":
         print(json.dumps(info, indent=2))

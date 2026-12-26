@@ -54,7 +54,7 @@ func TestMoveNewRejectsCollision(t *testing.T) {
 
 func TestLegacyPolling(t *testing.T) {
 	ep := endpoint{Name: "COM7"}
-	old := &Board{endpoint: ep, Serial: "0123456789ABCDEF", Game: Profiles[0]}
+	old := &Board{endpoint: ep, Serial: "0123456789ABCDEF", Game: yellowFixture}
 	for _, test := range []struct {
 		name      string
 		prior     *Board

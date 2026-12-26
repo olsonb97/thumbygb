@@ -31,6 +31,8 @@ int main(void) {
                 puts("THGB-BACKUP1");
             } else if (!strcmp(command, "TGB DUMP")) {
                 stream_flash();
+                // Polling must not keep a stranded reader alive.
+                expiry = make_timeout_time_ms(15000);
             } else if (!strcmp(command, "TGB RUN")) {
                 puts("RUN");
                 stdio_flush();
@@ -39,7 +41,6 @@ int main(void) {
             }
         }
         length = 0;
-        expiry = make_timeout_time_ms(15000);
     }
     watchdog_reboot(0, 0, 0);
     while (true)

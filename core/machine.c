@@ -2,7 +2,19 @@
 #include <setjmp.h>
 #include <string.h>
 #if ENABLE_SOUND
-#include "playback.h"
+static struct minigb_apu_ctx apu;
+
+static uint8_t audio_read(uint16_t addr) {
+    return minigb_apu_audio_read(&apu, addr);
+}
+
+static void audio_write(uint16_t addr, uint8_t value) {
+    minigb_apu_audio_write(&apu, addr, value);
+}
+
+void machine_audio_frame(audio_sample_t *samples) {
+    minigb_apu_audio_callback(&apu, samples);
+}
 #endif
 // Keep the BG / sprite tag in the upper bits. The surf and balloon shots
 // need different monochrome contrast for scenery and foreground.
@@ -19,7 +31,7 @@ void use_full_raster(int enable) {
 #ifdef SIMULATOR
 #define THGB_VISIBLE_LINE(y) (reference_raster || (y) == 143 || profile_visible(y))
 #else
-#define THGB_VISIBLE_LINE(y) profile_visible(y)
+#define THGB_VISIBLE_LINE(y) ((y) == 143 || profile_visible(y))
 #endif
 #define THGB_FIRST_SPRITE profile_first_sprite()
 #include "peanut_gb.h"
@@ -57,6 +69,9 @@ static void line(struct gb_s *p, const uint8_t *data, const uint_fast8_t y) {
 int machine_init(const uint8_t *rom, const uint8_t *save, unsigned options) {
     memset(&g, 0, sizeof(g));
     memset(&chip, 0, sizeof(chip));
+#if ENABLE_SOUND
+    minigb_apu_audio_init(&apu);
+#endif
     g.rom = rom;
     memcpy(bank0, rom, 0x4000);
     if (save)
@@ -71,13 +86,13 @@ int machine_init(const uint8_t *rom, const uint8_t *save, unsigned options) {
     gb_init_lcd(&chip, line);
     chip.direct.frame_skip = (options & FIRMWARE_FRAME_SKIP) != 0;
     g.temporal = (options & FIRMWARE_TEMPORAL_GRAY) != 0;
-#ifdef PROFILE_CONFIGURE
-    PROFILE_CONFIGURE(options);
-#endif
     g.ram = chip.wram;
     g.vram = chip.vram;
     g.io = chip.hram_io;
     g.oam = chip.oam;
+#ifdef PROFILE_CONFIGURE
+    PROFILE_CONFIGURE(options);
+#endif
     return 0;
 }
 

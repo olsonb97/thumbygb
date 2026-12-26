@@ -39,7 +39,7 @@ func TestLegacyParity(t *testing.T) {
 			t.Fatalf("%s differs from C# (%d vs %d bytes)", name, len(data), len(other))
 		}
 	}
-	game := *Profiles[0]
+	game := *yellowFixture
 	var original Profile
 	if err := json.Unmarshal(read("profile.json"), &original); err != nil {
 		t.Fatal(err)
@@ -109,7 +109,7 @@ func TestFlashBounds(t *testing.T) {
 		t.Fatal("Invalid fixture")
 	}
 	for _, bad := range [][]byte{{}, make([]byte, SaveSize), good[:SaveSize-1]} {
-		if _, err := slots(Profiles[0], bad); err == nil {
+		if _, err := slots(yellowFixture, bad); err == nil {
 			t.Fatal("Invalid save accepted")
 		}
 	}
@@ -125,7 +125,7 @@ func TestFlashBounds(t *testing.T) {
 			t.Fatal("Bad image length accepted", n)
 		}
 	}
-	s, _ := slots(Profiles[0], good)
+	s, _ := slots(yellowFixture, good)
 	if _, e := uf2(make([]byte, FlashSize), s); e == nil {
 		t.Fatal("Overlap accepted")
 	}

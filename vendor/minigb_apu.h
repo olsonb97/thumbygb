@@ -118,8 +118,8 @@ struct minigb_apu_ctx {
  * Each call corresponds to the time taken for each VSYNC in the Game Boy.
  *
  * \param ctx Library context. Must be initialised with audio_init().
- * \param stream Allocated pointer to store audio samples. Must be at least
- *		AUDIO_SAMPLES_TOTAL in size.
+ * \param stream At least AUDIO_SAMPLES_TOTAL entries, or NULL to advance
+ *		guest-visible state without rendering samples while muted.
  */
 void minigb_apu_audio_callback(struct minigb_apu_ctx *ctx,
 		audio_sample_t *stream);

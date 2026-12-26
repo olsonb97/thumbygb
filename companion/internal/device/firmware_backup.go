@@ -1,11 +1,14 @@
 package device
 
 import (
+	"bytes"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"hash/crc32"
 	"io"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -18,8 +21,9 @@ func readbackUF2(bundle fs.FS) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("firmware backup reader unavailable: %w", err)
 	}
-	if len(bin) <= 256 || len(bin) > 0x40000 {
-		return nil, errors.New("invalid firmware backup reader size")
+	if len(bin) <= 256 || len(bin) > 0x40000 || !bytes.Contains(bin, []byte("THGB-BACKUP1\x00")) ||
+		bytes.Contains(bin, []byte("THGB-ROM:")) {
+		return nil, errors.New("invalid firmware backup reader")
 	}
 	data := make([]byte, (len(bin)+255)&^255)
 	copy(data, bin)
@@ -27,7 +31,7 @@ func readbackUF2(bundle fs.FS) ([]byte, error) {
 	return encodeUF2(uf2Region{0x20000000, data}), nil
 }
 
-func (c *Client) BackupFirmware(b Board, path string, report Progress) error {
+func (c *Client) checkBackupTarget(path string) error {
 	if path == "" {
 		return errors.New("choose a firmware backup file")
 	}
@@ -51,19 +55,52 @@ func (c *Client) BackupFirmware(b Board, path string, report Progress) error {
 			}
 		}
 	}
-	switch {
-	case b.Stock:
+	return nil
+}
+
+// A drive can be remounted or become a boot volume while we read the device.
+func (c *Client) firmwareWriter(path string) (func([]byte) error, error) {
+	if err := c.checkBackupTarget(path); err != nil {
+		return nil, err
+	}
+	dir := filepath.Dir(path)
+	before, err := os.Stat(dir)
+	if err != nil {
+		return nil, err
+	}
+	if !before.IsDir() || !os.SameFile(before, before) {
+		return nil, errors.New("choose an accessible backup folder")
+	}
+	return func(data []byte) error {
+		if err := c.checkBackupTarget(path); err != nil {
+			return err
+		}
+		if now, err := os.Stat(dir); err != nil || !os.SameFile(before, now) {
+			return errors.New("the backup folder changed during the transfer")
+		}
+		return saveFirmware(path, data)
+	}, nil
+}
+
+func (c *Client) BackupFirmware(b Board, path string, report Progress) error {
+	if b.Stock {
 		return c.BackupStock(b, path, report)
+	}
+	save, err := c.firmwareWriter(path)
+	if err != nil {
+		return err
+	}
+	switch {
 	case b.Dump && b.Serial != "" && !b.Dirty:
-		return c.backupInstalled(b, path, report)
+		return c.backupInstalled(b, save, report)
 	case b.Boot.Root != "" || b.Serial != "" && !b.Dirty:
-		return c.backupWithReader(b, path, report)
+		return c.backupWithReader(b, save, report)
 	default:
 		return errors.New("put your Thumby in the RP2040 bootloader to back up this firmware")
 	}
 }
 
-func (c *Client) backupInstalled(b Board, path string, report Progress) error {
+func (c *Client) backupInstalled(b Board, save func([]byte) error, report Progress) error {
 	l, err := c.session(b)
 	if err != nil {
 		return err
@@ -79,7 +116,7 @@ func (c *Client) backupInstalled(b Board, path string, report Progress) error {
 	if err := l.confirmBoard(b); err != nil {
 		return err
 	}
-	return saveFirmware(path, data)
+	return save(data)
 }
 
 func (l *link) readFlash(report Progress) ([]byte, error) {
@@ -112,18 +149,42 @@ func (l *link) readFlash(report Progress) ([]byte, error) {
 	return data, nil
 }
 
-func saveFirmware(path string, data []byte) error {
+// Store the flash digest twice in unused UF2 padding. The payload and all
+// bootloader fields stay unchanged, even for a manual BOOTSEL restore.
+const backupMarker = "THGBSUM1"
+
+func backupTags(uf2 []byte) ([]byte, []byte) {
+	const start = 32 + 256
+	const end = start + len(backupMarker) + sha256.Size
+	last := len(uf2) - 512
+	return uf2[start:end], uf2[last+start : last+end]
+}
+
+func checkedBackup(data []byte) ([]byte, error) {
 	if len(data) != FlashSize {
-		return errors.New("the backup must contain all 2 MiB of Thumby flash")
+		return nil, errors.New("the backup must contain all 2 MiB of Thumby flash")
 	}
 	restore, err := uf2(data, nil)
+	if err != nil {
+		return nil, err
+	}
+	first, last := backupTags(restore)
+	digest := sha256.Sum256(data)
+	copy(first, backupMarker)
+	copy(first[len(backupMarker):], digest[:])
+	copy(last, first)
+	return restore, nil
+}
+
+func saveFirmware(path string, data []byte) error {
+	restore, err := checkedBackup(data)
 	if err != nil {
 		return err
 	}
 	return writeFile(path, restore, nil)
 }
 
-func (c *Client) backupWithReader(b Board, path string, report Progress) error {
+func (c *Client) backupWithReader(b Board, save func([]byte) error, report Progress) error {
 	payload, err := readbackUF2(c.bundle)
 	if err != nil {
 		return err
@@ -167,7 +228,7 @@ func (c *Client) backupWithReader(b Board, path string, report Progress) error {
 			return errors.New("the save read back differs from the Thumby that restarted")
 		}
 	}
-	return saveFirmware(path, data)
+	return save(data)
 }
 
 func (c *Client) rebootInstalled(b Board) (metadata, error) {

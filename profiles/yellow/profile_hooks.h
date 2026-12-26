@@ -3,7 +3,6 @@
 #include "views.h"
 #include <string.h>
 
-#define PROFILE_ROM_CRC 0x7d527d62u
 #define PROFILE_CONFIGURE yellow_configure
 
 static inline void yellow_configure(unsigned options) {
@@ -186,6 +185,10 @@ static inline void profile_write(uint_fast32_t a) {
         g.stamp = g.frames;
     if (a == 0x3523)
         g.dirty = 1;
+}
+
+static inline bool profile_save_writing(void) {
+    return g.stamp && g.frames - g.stamp < 5;
 }
 
 static inline void profile_before(unsigned buttons) {

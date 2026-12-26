@@ -12,15 +12,16 @@ import (
 
 // The desktop serializes operations. Tests replace these four hardware boundaries.
 type Client struct {
-	ports  func() ([]endpoint, error)
-	open   func(string) (port, error)
-	drives func() ([]volume, error)
-	sleep  func(time.Duration)
-	bundle fs.FS
+	ports          func() ([]endpoint, error)
+	open           func(string) (port, error)
+	drives         func() ([]volume, error)
+	sleep          func(time.Duration)
+	bundle         fs.FS
+	confirmedStock string
 }
 
 func New(bundle fs.FS) *Client {
-	return &Client{endpoints, openPort, bootDrives, time.Sleep, bundle}
+	return &Client{ports: endpoints, open: openPort, drives: bootDrives, sleep: time.Sleep, bundle: bundle}
 }
 
 func (c *Client) single() (*endpoint, error) {
@@ -40,6 +41,9 @@ func (c *Client) single() (*endpoint, error) {
 
 func (c *Client) Find(previous *Board) (*Board, error) {
 	ep, err := c.single()
+	if ep == nil || !ep.Stock || ep.USBSerial != c.confirmedStock {
+		c.confirmedStock = ""
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -58,7 +62,11 @@ func (c *Client) Find(previous *Board) (*Board, error) {
 		}
 	}
 	if ep.Stock || ep.Other {
-		return &Board{endpoint: *ep}, nil
+		return &Board{endpoint: *ep, StockConfirmed: c.confirmedStock != ""}, nil
+	}
+	// A probe restarts the 15-second exit timer on older RAM readers.
+	if previous != nil && previous.endpoint == *ep && time.Now().Before(previous.readerUntil) {
+		return previous, nil
 	}
 	p, err := c.open(ep.Name)
 	if err != nil {
@@ -66,6 +74,10 @@ func (c *Client) Find(previous *Board) (*Board, error) {
 	}
 	defer p.Close()
 	b, err := connect(p).identifyPoll(*ep, previous)
+	if errors.Is(err, errBackupReader) {
+		b.readerUntil = time.Now().Add(20 * time.Second)
+		return &b, nil
+	}
 	if err != nil {
 		// Other Pico SDK apps can use the same USB product ID.
 		return &Board{endpoint: *ep}, nil
@@ -122,14 +134,14 @@ type transfer struct {
 }
 
 func (c *Client) Flash(b Board, im *Image, saveBackup SaveBackupPicker, report Progress) error {
-	if im == nil || len(im.Data) != GameEnd || im.Game == nil {
-		return errors.New("missing cartridge")
+	if !im.validMetadata() || !ProfileByID(im.Game.ID).SameGame(im.Game) {
+		return errors.New("game image does not match a supported profile")
 	}
 	return c.transfer(b, transfer{image: im, saveBackup: saveBackup}, report)
 }
 
 func (c *Client) Upload(b Board, save []byte, chooseBackup SaveBackupPicker, report Progress) error {
-	if !b.Ready() || !b.Game.Valid(save) {
+	if !b.Ready() || len(save) != SaveSize || !b.Game.Valid(save) {
 		return errors.New("invalid save or device not ready")
 	}
 	return c.transfer(b, transfer{upload: save, saveBackup: chooseBackup}, report)
@@ -168,7 +180,7 @@ func (c *Client) transfer(b Board, t transfer, report Progress) error {
 		want.Firmware = crc32.ChecksumIEEE(t.image.Data)
 		want.Options = t.image.Options
 		want.GameID = t.image.Game.ID
-		if t.image.Game != b.Game {
+		if !t.image.Game.SameGame(b.Game) {
 			want.Seq = 0
 		}
 	} else {
@@ -235,7 +247,7 @@ func (c *Client) transfer(b Board, t transfer, report Progress) error {
 		return writeErr
 	}
 	report("Verifying firmware and save after restart…")
-	if err = c.verify(b.Serial, want, save, report); err != nil {
+	if err = c.verify(b.Serial, want, save, nil, report); err != nil {
 		return errors.Join(err, writeErr)
 	}
 	switch {
@@ -264,7 +276,7 @@ func (l *link) rebootToBootloader(b Board) error {
 	return nil
 }
 
-func (c *Client) verify(id string, want metadata, save []byte, report Progress) error {
+func (c *Client) verify(id string, want metadata, save, restoredFlash []byte, report Progress) error {
 	c.sleep(1600 * time.Millisecond)
 	deadline := time.Now().Add(25 * time.Second)
 	for i := 0; i < 60 && time.Now().Before(deadline); i++ {
@@ -296,6 +308,21 @@ func (c *Client) verify(id string, want metadata, save []byte, report Progress) 
 		}
 		if m.Seq != b.Seq || m.Seq != want.Seq {
 			return errors.New("unexpected save generation after restart. Check the Thumby")
+		}
+		// CHECK covers only the program and active save. A full restore
+		// also writes the fallback slot and the rest of flash.
+		if restoredFlash != nil && b.Dump {
+			if m.Checksum != crc32.ChecksumIEEE(save) {
+				return errors.New("the Thumby did not load the expected save after restore")
+			}
+			actual, err := l.readFlash(report)
+			if err != nil {
+				return err
+			}
+			if !bytes.Equal(actual, restoredFlash) {
+				return errors.New("restored flash does not match the backup. Keep the backup and check the Thumby")
+			}
+			return l.confirmBoard(b)
 		}
 		check, err := l.readSave(m, report)
 		if err != nil {

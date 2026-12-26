@@ -97,6 +97,13 @@ jobs:
           go mod verify
           go test -tags webkit2_41 ./...
           go vet -tags webkit2_41 ./...
+      - name: Test emulator timing and button chords
+        if: runner.os == 'Linux'
+        run: |
+          cc -O2 -Icore -Ivendor -Itools/templates tools/test_machine.c -o "$RUNNER_TEMP/test_machine"
+          timeout 10 "$RUNNER_TEMP/test_machine"
+          cc -O2 -DMINIGB_APU_AUDIO_FORMAT_S16SYS=1 -DAUDIO_SAMPLE_RATE=11946 -Ivendor tools/test_audio.c vendor/minigb_apu.c -o "$RUNNER_TEMP/test_audio"
+          timeout 10 "$RUNNER_TEMP/test_audio"
       - name: Check the native Linux window and file picker
         if: runner.os == 'Linux'
         working-directory: companion

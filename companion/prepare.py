@@ -2,18 +2,17 @@
 import shutil
 import struct
 
-from firmware import BASE, FIRMWARE_DIR, read_firmware
+from firmware import BASE, FIRMWARE_DIR, MANIFEST, prepare_output, read_firmware
 
 
 def prepare(firmware_dir=FIRMWARE_DIR, expected_sha256=None):
     binaries = read_firmware(firmware_dir, expected_sha256)
     destination = BASE / "firmware"
-    destination.mkdir(exist_ok=True)
-    for existing in destination.glob("*.bin"):
-        if existing.name not in binaries:
-            existing.unlink()
+    manifest = prepare_output(destination, binaries)
     for name, data in binaries.items():
         (destination / name).write_bytes(data)
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+    manifest.write_bytes((firmware_dir / MANIFEST).read_bytes())
 
     # Reuse the original Windows icon, including its embedded 256px PNG.
     icon = BASE.parent / "client" / "ThumbyGB.ico"

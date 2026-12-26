@@ -8,6 +8,19 @@ import (
 	"path/filepath"
 )
 
+func SaveDestination(path string) (os.FileInfo, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	// On Windows Lstat defers looking up the file ID until SameFile.
+	// Capture it before the overwrite dialog and the USB transfer.
+	if !info.Mode().IsRegular() || !os.SameFile(info, info) {
+		return nil, errors.New("choose a regular save file")
+	}
+	return info, nil
+}
+
 func verifyFile(path string, expected []byte) error {
 	actual, err := readSized(path, len(expected))
 	if err != nil {

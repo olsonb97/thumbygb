@@ -43,14 +43,14 @@ func newBoard(t *testing.T, stock bool) *simulator {
 	}
 	if !stock {
 		copy(s.flash, testImage(1).Data)
-		slot, err := slots(Profiles[0], sampleSave())
+		slot, err := slots(yellowFixture, sampleSave())
 		if err != nil {
 			t.Fatal(err)
 		}
 		copy(s.flash[SaveOffset:], slot)
 	}
 	s.client = &Client{
-		bundle: fstest.MapFS{readbackBinary: {Data: bytes.Repeat([]byte{0x87}, 513)}},
+		bundle: fstest.MapFS{readbackBinary: {Data: append(bytes.Repeat([]byte{0x87}, 500), "THGB-BACKUP1\x00"...)}},
 		ports: func() ([]endpoint, error) {
 			if s.boot {
 				return nil, nil
@@ -81,9 +81,13 @@ func newBoard(t *testing.T, stock bool) *simulator {
 }
 
 func testImage(options uint32) *Image {
-	im := &Image{Profiles[0], bytes.Repeat([]byte{0x5a}, GameEnd), options}
-	binary.LittleEndian.PutUint32(im.Data[MetaOffset+8:], im.Game.ID)
-	binary.LittleEndian.PutUint32(im.Data[MetaOffset+16:], options)
+	im := &Image{yellowFixture, bytes.Repeat([]byte{0x5a}, GameEnd), options}
+	meta := im.Data[MetaOffset:]
+	copy(meta, "THGB1001")
+	binary.LittleEndian.PutUint32(meta[8:], im.Game.ID)
+	binary.LittleEndian.PutUint32(meta[12:], uint32(im.Game.Size))
+	binary.LittleEndian.PutUint32(meta[16:], options)
+	binary.LittleEndian.PutUint32(meta[20:], crc32.ChecksumIEEE(meta[:20]))
 	return im
 }
 
@@ -126,6 +130,8 @@ func (s *simulator) restart() {
 		s.commit(SaveOffset, 1)
 	case "rollback":
 		s.commit(SaveOffset, 2)
+	case "fallback damage":
+		s.flash[SaveOffset+0x10000+4096] ^= 1
 	case "wrong board":
 		s.id = "FEDCBA9876543210"
 	}
@@ -144,7 +150,8 @@ func (s *simulator) active(id uint32) (uint32, []byte) {
 			continue
 		}
 		candidate := page[4096 : 4096+32768]
-		if read(page[12:]) == crc32.ChecksumIEEE(candidate) && validYellow(candidate) {
+		game := ProfileByID(id)
+		if game != nil && read(page[12:]) == crc32.ChecksumIEEE(candidate) && game.Valid(candidate) {
 			seq, save = read(page[8:]), candidate
 		}
 	}
@@ -155,7 +162,7 @@ func (s *simulator) commit(offset int, seq uint32) {
 	page := s.flash[offset:]
 	put := binary.LittleEndian.PutUint32
 	put(page, 0x31564754)
-	put(page[4:], Profiles[0].ID)
+	put(page[4:], binary.LittleEndian.Uint32(s.flash[MetaOffset+8:]))
 	put(page[8:], seq)
 	put(page[12:], crc32.ChecksumIEEE(page[4096:4096+32768]))
 	put(page[16:], crc32.ChecksumIEEE(page[:16]))
@@ -272,7 +279,11 @@ func (c *console) Write(b []byte) (int, error) {
 			c.in.Write(dump)
 		}
 	case cmd == "TGB CHECK\n":
-		fmt.Fprintf(&c.in, "CHECK %08x %08x %d %d %08x\r\n", crc32.ChecksumIEEE(s.flash[:GameEnd]), id, seq, u32(s.flash[MetaOffset+16:]), crc32.ChecksumIEEE(save))
+		sum := crc32.ChecksumIEEE(save)
+		if s.fault == "wrong active save" && s.writes > 0 {
+			sum ^= 1
+		}
+		fmt.Fprintf(&c.in, "CHECK %08x %08x %d %d %08x\r\n", crc32.ChecksumIEEE(s.flash[:GameEnd]), id, seq, u32(s.flash[MetaOffset+16:]), sum)
 	case strings.HasPrefix(cmd, "TGB READ "):
 		var i int
 		if _, err := fmt.Sscanf(cmd, "TGB READ %d\n", &i); err != nil {
@@ -330,7 +341,7 @@ func TestInstalledFirmwareBackup(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "firmware.uf2")
 			err := s.client.BackupFirmware(s.find(), path, ignore)
 			if fault == "" {
-				want, uf2Err := uf2(before, nil)
+				want, uf2Err := checkedBackup(before)
 				if err != nil || uf2Err != nil || !bytes.Equal(want, mustRead(t, path)) {
 					t.Fatal("full flash backup differs", err, uf2Err)
 				}
@@ -344,9 +355,29 @@ func TestInstalledFirmwareBackup(t *testing.T) {
 	}
 }
 
+func TestInterruptedReaderPolls(t *testing.T) {
+	s := newBoard(t, false)
+	normal := s.ep
+	s.reader, s.ep = true, endpoint{Name: "reader", USBSerial: "EEEEEEEEEEEEEEEE"}
+	reader := s.find()
+	if !reader.BackupReader() || reader.CanBackup() || reader.CanRestore() || reader.Ready() {
+		t.Fatal(reader)
+	}
+	open := s.client.open
+	s.client.open = func(string) (port, error) { t.Fatal("poll kept the reader alive"); return nil, nil }
+	if b, err := s.client.Find(&reader); err != nil || b != &reader {
+		t.Fatal(b, err)
+	}
+	s.client.open = open
+	s.reader, s.ep = false, normal
+	if b, err := s.client.Find(&reader); err != nil || b == nil || !b.Ready() {
+		t.Fatal(b, err)
+	}
+}
+
 func TestRestoreFullFirmwareBackup(t *testing.T) {
 	s := newBoard(t, false)
-	game := *Profiles[0]
+	game := *yellowFixture
 	game.Digest = fmt.Sprintf("%x", sha256.Sum256(s.flash[ROMOffset:ROMOffset+game.Size]))
 	profiles := Profiles
 	Profiles = []*Profile{&game}
@@ -375,14 +406,15 @@ func TestRestoreFullFirmwareBackup(t *testing.T) {
 	if s.writes != 1 || s.boot || !bytes.Equal(s.flash, original) {
 		t.Fatal("restore did not write the complete original flash")
 	}
-	for _, fault := range []string{"firmware", "readback", "rollback", "wrong board"} {
+	for _, fault := range []string{"firmware", "readback", "rollback", "wrong board", "fallback damage", "dump checksum", "wrong active save"} {
 		s := newBoard(t, false)
+		s.dump = true
 		s.fault = fault
 		if err := s.client.RestoreFirmware(s.find(), backup, ignore); err == nil || s.writes != 1 {
 			t.Fatal("restore did not detect a failed restart verification", fault, err)
 		}
 	}
-	s.boot = true
+	s.boot, s.dump = true, true
 	if err := s.client.RestoreFirmware(s.find(), backup, ignore); err != nil || s.writes != 2 {
 		t.Fatal("manual bootloader restore failed", err)
 	}
@@ -429,7 +461,7 @@ func TestLegacyBackupUsesOnlyRAM(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "firmware.uf2")
 			err := s.client.BackupFirmware(s.find(), path, ignore)
 			if fault == "" {
-				want, uf2Err := uf2(before, nil)
+				want, uf2Err := checkedBackup(before)
 				if err != nil || uf2Err != nil || !bytes.Equal(want, mustRead(t, path)) {
 					t.Fatal("full flash backup differs", err, uf2Err)
 				}
@@ -455,7 +487,10 @@ func TestInstallAndSaves(t *testing.T) {
 	if s.writes != 0 || s.boot || s.stockRestarts != 1 || !bytes.Equal(s.flash, stock) {
 		t.Fatal("stock backup modified the device")
 	}
-	restore, err := uf2(stock, nil)
+	if s.find().StockConfirmed {
+		t.Fatal("an unknown MicroPython image was labeled as stock")
+	}
+	restore, err := checkedBackup(stock)
 	if err != nil || s.pages != 1024 || !bytes.Equal(mustRead(t, stockPath), restore) {
 		t.Fatal("recovery mismatch")
 	}

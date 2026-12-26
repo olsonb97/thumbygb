@@ -4,8 +4,6 @@
 #include "hardware/pwm.h"
 #include "hardware/dma.h"
 #include "hardware/clocks.h"
-#include "minigb_apu.h"
-static struct minigb_apu_ctx apu;
 static int chan = -1;
 static uint32_t ring[1024] __attribute__((aligned(4096)));
 static unsigned tail;
@@ -13,14 +11,6 @@ static unsigned tail;
 enum { stereo_capacity = (AUDIO_SAMPLE_RATE * 70224u / 4194304u) * 2u };
 
 static audio_sample_t stereo[stereo_capacity];
-
-uint8_t audio_read(uint16_t addr) {
-    return minigb_apu_audio_read(&apu, addr);
-}
-
-void audio_write(uint16_t addr, uint8_t v) {
-    minigb_apu_audio_write(&apu, addr, v);
-}
 
 void playback_silence(void) {
     if (chan < 0)
@@ -31,7 +21,6 @@ void playback_silence(void) {
 }
 
 void playback_start(unsigned opts) {
-    minigb_apu_audio_init(&apu);
     if (!(opts & FIRMWARE_SOUND))
         return;
     chan = dma_claim_unused_channel(true);
@@ -51,9 +40,10 @@ void playback_start(unsigned opts) {
 }
 
 void playback_frame(void) {
+    // Games can poll NR52 even when the piezo is muted.
+    machine_audio_frame(chan < 0 ? NULL : stereo);
     if (chan < 0)
         return;
-    minigb_apu_audio_callback(&apu, stereo);
     if (!dma_channel_is_busy(chan))
         dma_channel_transfer_from_buffer_now(chan, ring, 0xffffffff);
     unsigned head = (dma_hw->ch[chan].read_addr >> 2) & 1023;

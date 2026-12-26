@@ -15,10 +15,13 @@ import (
 
 type FirmwareBackup struct {
 	uf2      []byte
+	flash    []byte
 	Firmware string
 	expected *metadata
 	save     []byte
 }
+
+func (b *FirmwareBackup) IsStock() bool { return b.expected == nil }
 
 func ReadFirmwareBackup(ctx context.Context, path string, bundle fs.FS) (*FirmwareBackup, error) {
 	data, err := readSized(path, FlashSize*2)
@@ -28,6 +31,15 @@ func ReadFirmwareBackup(ctx context.Context, path string, bundle fs.FS) (*Firmwa
 	flash, err := decodeFlashUF2(data, FlashSize, true)
 	if err != nil {
 		return nil, err
+	}
+	// Legacy backups have no digest. If either copy is present both must
+	// agree with every flash byte, including stock files and both saves.
+	first, last := backupTags(data)
+	if bytes.HasPrefix(first, []byte(backupMarker)) || bytes.HasPrefix(last, []byte(backupMarker)) {
+		digest := sha256.Sum256(flash)
+		if !bytes.Equal(first, last) || !bytes.Equal(first[len(backupMarker):], digest[:]) {
+			return nil, errors.New("firmware backup checksum mismatch. Choose an intact backup")
+		}
 	}
 	if !bytes.HasPrefix(flash[MetaOffset:], []byte("THGB1001")) {
 		if err := verifyStockProgram(ctx, flash); err != nil {
@@ -44,7 +56,7 @@ func ReadFirmwareBackup(ctx context.Context, path string, bundle fs.FS) (*Firmwa
 		return nil, errors.New("both save slots in the backup failed validation")
 	}
 	return &FirmwareBackup{
-		uf2: data, Firmware: "ThumbyGB · " + game.Title, save: save,
+		uf2: data, flash: flash, Firmware: "ThumbyGB · " + game.Title, save: save,
 		expected: &metadata{
 			Firmware: crc32.ChecksumIEEE(flash[:GameEnd]), GameID: game.ID,
 			Options: binary.LittleEndian.Uint32(flash[MetaOffset+16:]), Seq: seq,
@@ -78,7 +90,7 @@ func decodeFlashUF2(data []byte, size int, complete bool) ([]byte, error) {
 func matchThumbyGB(flash []byte, bundle fs.FS) (*Profile, error) {
 	meta := flash[MetaOffset : MetaOffset+24]
 	read := binary.LittleEndian.Uint32
-	game := profile(read(meta[8:]))
+	game := ProfileByID(read(meta[8:]))
 	if game == nil || read(meta[12:]) != uint32(game.Size) || game.Size > GameEnd-ROMOffset ||
 		read(meta[20:]) != crc32.ChecksumIEEE(meta[:20]) ||
 		fmt.Sprintf("%x", sha256.Sum256(flash[ROMOffset:ROMOffset+game.Size])) != game.Digest {
@@ -161,7 +173,7 @@ func (c *Client) RestoreFirmware(b Board, backup *FirmwareBackup, report Progres
 	}
 	if backup.expected != nil {
 		report("Checking restored firmware and save…")
-		if err := c.verify(b.Serial, *backup.expected, backup.save, report); err != nil {
+		if err := c.verify(b.Serial, *backup.expected, backup.save, backup.flash, report); err != nil {
 			return errors.Join(err, writeErr)
 		}
 		report("Firmware and save verified after restart.")
@@ -180,6 +192,7 @@ func (c *Client) RestoreFirmware(b Board, backup *FirmwareBackup, report Progres
 			if writeErr != nil {
 				return fmt.Errorf("stock firmware reconnected, but the write could not be confirmed. Check the Thumby: %w", writeErr)
 			}
+			c.confirmedStock = ep.USBSerial
 			report("Stock firmware reconnected. Check your files on the Thumby.")
 			return nil
 		}

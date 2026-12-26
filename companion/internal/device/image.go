@@ -22,15 +22,9 @@ const (
 	SaveSize   = 32768
 )
 
-func validYellow(data []byte) bool {
-	if len(data) != SaveSize || data[0x2f2c] > 6 || !bytes.Contains(data[0x2598:0x2598+11], []byte{80}) {
-		return false
-	}
-	var sum byte
-	for _, b := range data[0x2598:0x3524] {
-		sum += b
-	}
-	return sum == 255
+// SameGame identifies a cartridge revision even if its profile was copied.
+func (g *Profile) SameGame(other *Profile) bool {
+	return g != nil && other != nil && g.ID == other.ID && g.Digest == other.Digest
 }
 
 func readSized(path string, size int) ([]byte, error) {
@@ -86,6 +80,7 @@ func IdentifyROM(path string) (*Profile, error) {
 	}
 	size := info.Size()
 	var digest string
+	var cartridgeID uint32
 	for _, game := range Profiles {
 		if !info.Mode().IsRegular() || size != int64(game.Size) {
 			continue
@@ -96,8 +91,12 @@ func IdentifyROM(path string) (*Profile, error) {
 				return nil, err
 			}
 			digest = fmt.Sprintf("%x", sha256.Sum256(rom))
+			cartridgeID = crc32.ChecksumIEEE(rom)
 		}
 		if game.Digest == digest {
+			if game.ID != cartridgeID {
+				return nil, fmt.Errorf("the %s profile has an incorrect cartridge ID", game.Title)
+			}
 			return game, nil
 		}
 	}
@@ -119,6 +118,17 @@ type Image struct {
 	Game    *Profile
 	Data    []byte
 	Options uint32
+}
+
+func (im *Image) validMetadata() bool {
+	if im == nil || len(im.Data) != GameEnd || im.Game == nil {
+		return false
+	}
+	meta := im.Data[MetaOffset : MetaOffset+24]
+	read := binary.LittleEndian.Uint32
+	return string(meta[:8]) == "THGB1001" && read(meta[8:]) == im.Game.ID &&
+		int(read(meta[12:])) == im.Game.Size && read(meta[16:]) == im.Options &&
+		read(meta[20:]) == crc32.ChecksumIEEE(meta[:20])
 }
 
 func (g *Profile) Package(bundle fs.FS, path string, settings Settings) (*Image, error) {
@@ -155,7 +165,7 @@ func slots(g *Profile, save []byte) ([]byte, error) {
 	if save == nil {
 		return data, nil
 	}
-	if g == nil || !g.Valid(save) {
+	if g == nil || len(save) != SaveSize || !g.Valid(save) {
 		return nil, errors.New("invalid save. Upload cancelled")
 	}
 	put := binary.LittleEndian.PutUint32
@@ -215,7 +225,7 @@ func (im *Image) plan(installed *Profile, current []byte) (payload, expectedSave
 	if current != nil && (installed == nil || !installed.Valid(current)) {
 		return nil, nil, errors.New("device save failed validation")
 	}
-	if installed == im.Game {
+	if installed.SameGame(im.Game) {
 		// Same-game updates leave the cartridge and BOTH save slots untouched.
 		payload, err = uf2(im.Data[:ROMOffset], nil)
 		return payload, current, err

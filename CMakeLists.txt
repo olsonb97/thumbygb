@@ -10,11 +10,20 @@ pico_sdk_init()
 add_compile_definitions(PICO_NO_BI_PROGRAM_BUILD_DATE=1)
 
 set(THUMBY_PROFILE yellow CACHE STRING "Game profile to build")
-set(PROFILE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/profiles/${THUMBY_PROFILE}")
-if(NOT THUMBY_PROFILE MATCHES "^[a-z][a-z0-9_-]*$" OR NOT EXISTS "${PROFILE_DIR}/firmware.cmake")
+set(PROFILE_FILE "${CMAKE_CURRENT_SOURCE_DIR}/companion/internal/device/catalog/${THUMBY_PROFILE}.json")
+if(NOT THUMBY_PROFILE MATCHES "^[a-z][a-z0-9_-]*$" OR NOT EXISTS "${PROFILE_FILE}")
     message(FATAL_ERROR "Unknown ThumbyGB profile: ${THUMBY_PROFILE}")
 endif()
-include("${PROFILE_DIR}/firmware.cmake")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${PROFILE_FILE}")
+file(READ "${PROFILE_FILE}" PROFILE)
+foreach(field IN ITEMS renderer crc32 sha256 rom_bytes)
+    string(JSON ${field} GET "${PROFILE}" ${field})
+endforeach()
+set(PROFILE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/profiles/${renderer}")
+if(NOT renderer MATCHES "^[a-z][a-z0-9_-]*$" OR NOT EXISTS "${PROFILE_DIR}/profile_hooks.h")
+    message(FATAL_ERROR "Missing or invalid renderer for ${THUMBY_PROFILE}")
+endif()
+file(GLOB PROFILE_SOURCES CONFIGURE_DEPENDS "${PROFILE_DIR}/*.c")
 
 add_executable(ThumbyGB
     core/input.c
@@ -31,6 +40,9 @@ target_link_libraries(ThumbyGB PRIVATE
     pico_stdlib pico_multicore pico_unique_id hardware_dma hardware_flash hardware_pwm hardware_spi hardware_sync
 )
 target_compile_definitions(ThumbyGB PRIVATE
+    PROFILE_ROM_CRC=0x${crc32}u
+    PROFILE_ROM_SHA256="${sha256}"
+    THGB_ROM_BYTES=${rom_bytes}
     ENABLE_SOUND=1
     MINIGB_APU_AUDIO_FORMAT_S16SYS=1
     AUDIO_SAMPLE_RATE=11946

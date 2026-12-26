@@ -1,4 +1,4 @@
-Peanut-GB, with local scanline and sprite visibility hooks and a DMG joypad select-line fix. https://github.com/deltabeard/Peanut-GB
+Peanut-GB, with local scanline and sprite visibility hooks, DMG joypad selection and HALT handling changes. https://github.com/deltabeard/Peanut-GB
 /**
  * MIT License
  *
@@ -30,7 +30,7 @@ Peanut-GB, with local scanline and sprite visibility hooks and a DMG joypad sele
  * is Copyright (c) 2015-2019 Lior Halphon.
  */
 
-MiniGB APU 344d9814c0d834faf1a26ec97b57bedddefed8aa, https://github.com/deltabeard/minigb_apu
+MiniGB APU 344d9814c0d834faf1a26ec97b57bedddefed8aa, with local startup and muted playback changes. https://github.com/deltabeard/minigb_apu
  * Copyright (c) 2019 Mahyar Koshkouei <mk@deltabeard.com>
  * Copyright (c) 2017 Alex Baines <alex@abaines.me.uk>
  * Permission is hereby granted, free of charge, to any person obtaining a copy

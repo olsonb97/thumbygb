@@ -2,6 +2,7 @@ package device
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -74,6 +75,10 @@ func (c *Client) BackupStock(b Board, path string, report Progress) (err error) 
 	if !b.Stock || path == "" {
 		return errors.New("connect a stock Thumby and choose a backup file")
 	}
+	save, err := c.firmwareWriter(path)
+	if err != nil {
+		return err
+	}
 	l, err := c.session(b)
 	if err != nil {
 		return err
@@ -87,14 +92,17 @@ func (c *Client) BackupStock(b Board, path string, report Progress) (err error) 
 			err = errors.Join(err, fmt.Errorf("restart the Thumby to return to the stock menu: %w", resetErr))
 		}
 	}()
-	restore, err := l.stockBackup(report)
+	data, err := l.stockBackup(report)
 	if err != nil {
 		return err
 	}
-	if err := writeFile(path, restore, nil); err != nil {
+	if err := save(data); err != nil {
 		return fmt.Errorf("could not save the stock firmware backup: %w", err)
 	}
-	report("Stock firmware backup saved.")
+	if knownStockProgram(sha256.Sum256(data[:stockProgramSize])) && stockFilesystem(data[stockProgramSize:]) {
+		c.confirmedStock = b.USBSerial
+	}
+	report("Firmware backup saved.")
 	return nil
 }
 
@@ -124,5 +132,5 @@ func (l *link) stockBackup(report Progress) ([]byte, error) {
 			}
 		}
 	}
-	return uf2(data, nil)
+	return data, nil
 }

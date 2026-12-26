@@ -173,17 +173,22 @@ func (l *link) ask(cmd string) (string, error) {
 
 type Board struct {
 	endpoint
+	StockConfirmed bool
+	readerUntil    time.Time
 	Serial         string
 	Game           *Profile
 	Seq            uint32
 	Dirty, Stopped bool
 	Dump           bool
 	guardBoot      bool
+	reportsGame    bool
 	Boot           volume
 }
 
-func (b Board) Ready() bool   { return !b.Stock && b.Game != nil && !b.Dirty && !b.Stopped }
-func (b Board) HasSave() bool { return b.Seq != 0 }
+func (b Board) BackupReader() bool { return !b.readerUntil.IsZero() }
+func (b Board) CanBackup() bool    { return !b.Dirty && (b.Stock || b.Serial != "" || b.Boot.Root != "") }
+func (b Board) Ready() bool        { return !b.Stock && b.Game != nil && !b.Dirty && !b.Stopped }
+func (b Board) HasSave() bool      { return b.Seq != 0 }
 
 // A halted firmware still serves READ for the last committed slot.
 // It may never clear dirty after a failed in-game save.
@@ -234,11 +239,16 @@ func (l *link) identify(ep endpoint) (Board, error) {
 	return l.identifyPoll(ep, nil)
 }
 
+var errBackupReader = errors.New("temporary backup reader")
+
 func (l *link) identifyPoll(ep endpoint, previous *Board) (Board, error) {
 	b := Board{endpoint: ep}
 	s, err := l.ask("?")
 	if err != nil {
 		return b, err
+	}
+	if s == "THGB-BACKUP1" {
+		return b, errBackupReader
 	}
 	f := strings.Fields(s)
 	if len(f) < 5 || f[0] != "THGB1" || len(f[1]) != 16 {
@@ -256,7 +266,10 @@ func (l *link) identifyPoll(ep endpoint, previous *Board) (Board, error) {
 		}
 		kv[k] = v
 	}
-	for _, k := range []string{"dirty", "stopped"} {
+	for _, k := range []string{"dirty", "stopped", "dump", "guard"} {
+		if _, present := kv[k]; !present && (k == "dump" || k == "guard") {
+			continue
+		}
 		if kv[k] != "0" && kv[k] != "1" {
 			return b, errors.New("unknown device status")
 		}
@@ -271,11 +284,12 @@ func (l *link) identifyPoll(ep endpoint, previous *Board) (Board, error) {
 	}
 	var id uint32
 	if game, ok := kv["game"]; ok {
+		b.reportsGame = true
 		id, err = number(game, 16)
 		if err != nil {
 			return b, err
 		}
-	} else if previous != nil && previous.endpoint == ep && previous.Serial == b.Serial && previous.Game != nil {
+	} else if previous != nil && !previous.reportsGame && previous.endpoint == ep && previous.Serial == b.Serial && previous.Game != nil {
 		// Legacy status lacks the game ID. Avoid pausing gameplay to CRC the
 		// full cartridge each poll. Transfer sessions never use this cache.
 		b.Game = previous.Game
@@ -288,7 +302,7 @@ func (l *link) identifyPoll(ep endpoint, previous *Board) (Board, error) {
 		}
 		id = m.GameID
 	}
-	b.Game = profile(id)
+	b.Game = ProfileByID(id)
 	return b, nil
 }
 
@@ -353,7 +367,7 @@ func (l *link) inspect(b Board, report Progress) (metadata, []byte, error) {
 // CHECK describes flash. Only the status command reports pending saves,
 // a stopped emulator and the identity of the board using this port.
 func (l *link) confirmBoard(expected Board) error {
-	got, err := l.identifyPoll(expected.endpoint, &expected)
+	got, err := l.identify(expected.endpoint)
 	if err != nil {
 		return err
 	}

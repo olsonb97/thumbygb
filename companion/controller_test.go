@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"hash/crc32"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,6 +15,8 @@ import (
 	"github.com/olsonb97/thumbygb/companion/internal/device"
 	wr "github.com/wailsapp/wails/v2/pkg/runtime"
 )
+
+var yellowFixture = device.ProfileByID(0x7d527d62)
 
 type fakeClient struct {
 	board    device.Board
@@ -68,7 +71,7 @@ type dialogs struct {
 
 func setup(t *testing.T) (*App, *fakeClient, *dialogs) {
 	t.Helper()
-	c := &fakeClient{board: device.Board{Serial: "0123456789ABCDEF", Game: device.Profiles[0], Seq: 1}}
+	c := &fakeClient{board: device.Board{Serial: "0123456789ABCDEF", Game: yellowFixture, Seq: 1}}
 	c.board.Name = "COM5"
 	d := &dialogs{dir: t.TempDir(), choice: "No"}
 	a := newApp()
@@ -201,10 +204,10 @@ func TestROMAndConfirmation(t *testing.T) {
 	}
 	state, _ := a.Poll()
 	d.open = filepath.Join(d.dir, "wrong.gb")
-	if err := os.WriteFile(d.open, make([]byte, device.Profiles[0].Size), 0600); err != nil {
+	if err := os.WriteFile(d.open, make([]byte, yellowFixture.Size), 0600); err != nil {
 		t.Fatal(err)
 	}
-	a.game, a.path = device.Profiles[0], "previous.gb"
+	a.game, a.path = yellowFixture, "previous.gb"
 	choice, err := a.Choose()
 	if err != nil || choice.Name != "wrong.gb" || choice.Problem == "" || a.game != nil || a.path != "" {
 		t.Fatal("invalid ROM must show its filename and clear the previous selection", choice, err)
@@ -212,12 +215,16 @@ func TestROMAndConfirmation(t *testing.T) {
 	if _, err := a.Flash(state.Revision, testSettings(100, false)); err == nil || c.image != nil {
 		t.Fatal("rejected ROM enabled flashing")
 	}
-	game := *device.Profiles[0]
+	game := *yellowFixture
 	game.Digest = fmt.Sprintf("%x", sha256.Sum256(make([]byte, game.Size)))
 	func() {
 		profiles := device.Profiles
 		defer func() { device.Profiles = profiles }()
 		device.Profiles = []*device.Profile{&game}
+		if choice, err := a.Choose(); err != nil || choice.Problem == "" || choice.GameID != nil {
+			t.Fatal("accepted a catalog entry with the wrong cartridge CRC", choice, err)
+		}
+		game.ID = crc32.ChecksumIEEE(make([]byte, game.Size))
 		choice, err := a.Choose()
 		if err != nil || choice.GameID == nil || *choice.GameID != game.ID || a.game != &game || a.path != d.open {
 			t.Fatal("ROM did not select its profile", choice, err)
@@ -267,6 +274,11 @@ func TestStockBackupIsSeparateFromFlashing(t *testing.T) {
 	c.board.Stock = true
 	c.board.Game, c.board.Seq = nil, 0
 	stock, err := a.Poll()
+	if err != nil || stock.Device != "MicroPython" || stock.Firmware == "stock" || !stock.CanBackup {
+		t.Fatal(stock, err)
+	}
+	c.board.StockConfirmed = true
+	stock, err = a.Poll()
 	if err != nil || stock.Firmware != "stock" || stock.Device != "Stock Firmware" || !stock.CanBackup {
 		t.Fatal(stock, err)
 	}
@@ -281,7 +293,7 @@ func TestStockBackupIsSeparateFromFlashing(t *testing.T) {
 		t.Fatal(result, err, c.backup, d.lastPicker)
 	}
 	stock, _ = a.Poll()
-	game := *device.Profiles[0]
+	game := *yellowFixture
 	rom := make([]byte, game.Size)
 	game.Digest = fmt.Sprintf("%x", sha256.Sum256(rom))
 	a.game, a.path = &game, filepath.Join(d.dir, "game.gb")
@@ -344,7 +356,7 @@ func TestInstalledFirmwareStatusAndBackup(t *testing.T) {
 	c.board.Game, c.board.Dump = nil, false
 	c.board.Serial = ""
 	state, err = a.Poll()
-	if err != nil || state.Device != "Unknown firmware" || state.Firmware != "unknown" || !state.CanBackup || state.Ready || state.CanDownload {
+	if err != nil || state.Device != "Unknown firmware" || state.Firmware != "unknown" || state.CanBackup || state.Ready || state.CanDownload || !strings.Contains(state.Detail, "bootloader") {
 		t.Fatal(state, err)
 	}
 	if _, err := a.BackupFirmware(state.Revision); err == nil || !strings.Contains(err.Error(), "RP2040 bootloader") || d.picks != 1 {

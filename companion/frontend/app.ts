@@ -61,6 +61,7 @@ let activeStatus: HTMLElement | undefined
 let discovery: Promise<void> | undefined
 let file: FileChoice | undefined
 let game: Game | undefined
+let soundPreference = sound.checked
 
 function update() {
   const busy = !!activeStatus
@@ -235,12 +236,14 @@ window.addEventListener("DOMContentLoaded", async () => {
       if (!file) return
       file = { Name: file.Name, Problem: problem, GameID: null }
       game = undefined
+      sound.checked = soundPreference
       showProfileSettings()
       update()
     })
     games = await api.Games()
     showSupportedGames()
-    sound.onchange = grayscale.onchange = () => message(flashStatus, "")
+    sound.onchange = () => { soundPreference = sound.checked; message(flashStatus, "") }
+    grayscale.onchange = () => message(flashStatus, "")
     browse.onclick = () => perform(flashStatus, async () => {
       const choice = await api.Choose()
       if (!choice.Name) return ""
@@ -248,7 +251,7 @@ window.addEventListener("DOMContentLoaded", async () => {
       const selected = games.find(profile => profile.ID === choice.GameID)
       if (selected !== game) {
         game = selected
-        if (game?.Sound === false) sound.checked = false
+        sound.checked = game?.Sound === false ? false : soundPreference
         showProfileSettings()
       }
       return ""

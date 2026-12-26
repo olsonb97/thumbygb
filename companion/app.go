@@ -132,17 +132,24 @@ func (a *App) Poll() (State, error) {
 	}
 	state := State{
 		Online: true, Connected: b.Stock || b.Ready(), Ready: b.Ready(), CanDownload: b.CanDownload(),
-		CanBackup: !b.Dirty, CanRestore: b.CanRestore(), Revision: a.revision, Device: "Unknown firmware", Firmware: "unknown",
-	}
-	switch {
-	case b.Stock:
-		state.Device, state.Firmware = "Stock Firmware", "stock"
-	case b.Game != nil:
-		state.Device, state.Firmware = b.Game.Title, "profile"
+		CanBackup: b.CanBackup(), CanRestore: b.CanRestore(), Revision: a.revision, Device: "Unknown firmware", Firmware: "unknown",
 	}
 	details := []string{}
-	if b.Boot.Root != "" {
+	switch {
+	case b.BackupReader():
+		state.Device = "Temporary backup reader"
+		details = append(details, "Waiting for restart")
+	case b.Stock && b.StockConfirmed:
+		state.Device, state.Firmware = "Stock Firmware", "stock"
+	case b.Stock:
+		state.Device = "MicroPython"
+		details = append(details, "Stock firmware unverified")
+	case b.Game != nil:
+		state.Device, state.Firmware = b.Game.Title, "profile"
+	case b.Boot.Root != "":
 		details = append(details, "RP2040 bootloader")
+	case b.Serial == "":
+		details = append(details, "Use bootloader mode to back up or restore.")
 	}
 	switch {
 	case b.Stopped:
@@ -223,9 +230,9 @@ func (a *App) Flash(revision int, settings device.Settings) (string, error) {
 	var chooseSaveBackup device.SaveBackupPicker
 	switch {
 	case b.Stock:
-		msg += "\nThis replaces the stock firmware and files. Use Back up firmware in Your Thumby to keep a copy."
-	case b.HasSave() && b.Game != a.game:
-		msg += "\nThis replaces the current save. Choose a backup file before flashing."
+		msg += "\nThis replaces the installed firmware and files. Use Back up firmware in Your Thumby to keep a copy."
+	case b.HasSave() && !b.Game.SameGame(a.game):
+		msg += "\nThis replaces " + b.Game.Title + " and its save. Choose a backup file before flashing."
 		chooseSaveBackup = a.saveBackupPicker(b.Game.SaveName)
 	case b.HasSave():
 		msg += "\nYour current save will stay on the Thumby."
@@ -265,7 +272,7 @@ func (a *App) BackupFirmware(revision int) (string, error) {
 	if b.Dirty {
 		return "", errors.New("wait for the device to finish saving")
 	}
-	if !b.Stock && b.Serial == "" && b.Boot.Root == "" {
+	if !b.CanBackup() {
 		return "", errors.New("restart your Thumby in RP2040 bootloader mode, then try again when the RPI-RP2 drive appears")
 	}
 	if b.Stock || !b.Dump {
@@ -323,7 +330,7 @@ func (a *App) RestoreFirmware(revision int) (string, error) {
 		return "", err
 	}
 	verified := "Verified " + backup.Firmware + "."
-	if backup.Firmware == "Stock firmware" {
+	if backup.IsStock() {
 		verified = "Stock firmware recognized. Individual files and saves cannot be verified."
 	}
 	msg := fmt.Sprintf("%s\n\nRestore %s to your Thumby now? This replaces all current files and saves.", verified, filepath.Base(path))
@@ -411,11 +418,8 @@ func (a *App) Download(revision int) (string, error) {
 	default:
 		return "", errors.New("choose a .sav filename for the download")
 	}
-	info, err := os.Lstat(path)
+	info, err := device.SaveDestination(path)
 	if err == nil {
-		if !info.Mode().IsRegular() {
-			return "", errors.New("choose a regular save file")
-		}
 		ok, e := a.confirm("Replace file", "Replace "+path+" with the save from the Thumby?")
 		if e != nil || !ok {
 			return "", e

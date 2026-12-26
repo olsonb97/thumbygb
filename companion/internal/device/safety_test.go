@@ -41,11 +41,11 @@ func TestBothSlots(t *testing.T) {
 func TestErasedHeaderIsNotABlankSave(t *testing.T) {
 	s := newBoard(t, false)
 	copy(s.flash[SaveOffset:], bytes.Repeat([]byte{0xff}, 256))
-	if _, _, ok := activeSave(s.flash, Profiles[0]); ok {
+	if _, _, ok := activeSave(s.flash, yellowFixture); ok {
 		t.Fatal("accepted a damaged save as empty")
 	}
 	copy(s.flash[SaveOffset:], bytes.Repeat([]byte{0xff}, FlashSize-SaveOffset))
-	if seq, data, ok := activeSave(s.flash, Profiles[0]); !ok || seq != 0 || data != nil {
+	if seq, data, ok := activeSave(s.flash, yellowFixture); !ok || seq != 0 || data != nil {
 		t.Fatal("rejected a genuinely empty save")
 	}
 }

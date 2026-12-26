@@ -1,5 +1,6 @@
 #include "pico/stdlib.h"
 #include "pico/bootrom.h"
+#include "pico/binary_info.h"
 #include "pico/unique_id.h"
 #include "display.h"
 #include "pico/multicore.h"
@@ -20,6 +21,8 @@ static unsigned seq;
 static bool halted;
 static int8_t active = -1;
 static char serial[17];
+
+bi_decl(bi_program_description("THGB-ROM:" PROFILE_ROM_SHA256));
 
 static unsigned keys(void) {
     unsigned k = 0, b = ~gpio_get_all();
@@ -62,6 +65,8 @@ static bool slot_erased(int i) {
 }
 
 static bool store_save(void) {
+    if (seq == UINT32_MAX)
+        return false; // Generation zero means no committed save.
     unsigned n = active == 0 ? 1 : 0;
     uint32_t h[64] = {0x31564754, PROFILE_ROM_CRC, seq + 1, crc32(g.save, SAVE_SIZE)};
     h[4] = crc32(h, 16);
@@ -111,14 +116,15 @@ static void usb(void) {
         }
         cmd[pos] = 0;
         pos = 0;
-        bool saving = g.dirty || save_writing();
+        // A stopped emulator cannot finish a pending save. Its committed flash is stable.
+        bool saving = !halted && (g.dirty || profile_save_writing());
         if (!strcmp(cmd, "TGB?")) {
             printf("THGB1 %s seq=%u dirty=%u game=%08x stopped=%u dump=1 guard=1\n", serial, seq, (unsigned)saving,
-                   (unsigned)META[2], (unsigned)halted);
+                   (unsigned)PROFILE_ROM_CRC, (unsigned)halted);
         } else if (!strcmp(cmd, "TGB CHECK")) {
             playback_silence();
             printf("CHECK %08x %08x %u %u %08x\n", (unsigned)crc32((const void *)XIP_BASE, 0x180000),
-                   (unsigned)META[2], seq, META[4],
+                   (unsigned)PROFILE_ROM_CRC, seq, META[4],
                    active < 0 ? 0u : (unsigned)crc32(PAGE(active) + 4096, SAVE_SIZE));
         } else if (!strncmp(cmd, "TGB READ ", 9)) {
             unsigned i;
@@ -200,7 +206,7 @@ int main(void) {
         playback_frame();
         if (g.ready)
             show_game();
-        if (g.dirty && !save_writing() && valid_save(g.save)) {
+        if (g.dirty && !profile_save_writing() && valid_save(g.save)) {
             if (!store_save()) {
                 fail("SAVE ERROR");
                 continue;

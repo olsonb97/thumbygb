@@ -3,12 +3,80 @@ package device
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"testing/fstest"
 )
+
+var yellowFixture = ProfileByID(0x7d527d62)
+
+func TestCatalog(t *testing.T) {
+	if catalogErr != nil || yellowFixture == nil {
+		t.Fatal("invalid embedded catalog", catalogErr)
+	}
+	base, err := catalog.ReadFile("catalog/yellow.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	trial := func(changes map[string]any) ([]*Profile, error) {
+		var data map[string]any
+		if err := json.Unmarshal(base, &data); err != nil {
+			t.Fatal(err)
+		}
+		data["crc32"], data["sha256"], data["save_name"] = "12345678", strings.Repeat("a", 64), "Other.sav"
+		delete(data, "restore_digests")
+		delete(data, "settings")
+		for k, v := range changes {
+			data[k] = v
+		}
+		other, err := json.Marshal(data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return loadCatalog(fstest.MapFS{"catalog/other.json": {Data: other}, "catalog/yellow.json": {Data: base}})
+	}
+	games, err := trial(nil)
+	if err != nil || len(games) != 2 || games[0].Firmware != "other" || len(games[0].Sliders) != 0 ||
+		!games[1].SameGame(yellowFixture) || !games[0].Valid(sampleSave()) {
+		t.Fatal("profiles cannot share a renderer with independent settings", err)
+	}
+	for key, value := range map[string]any{
+		"sha256": yellowFixture.Digest, "crc32": "7d527d62", "save_name": strings.ToUpper(yellowFixture.SaveName),
+		"rom_bytes": 99999, "settings": "bogus", "save_format": "bogus", "renderer": "../yellow",
+		"restore_digests": yellowFixture.RestoreDigests, "typo": true,
+	} {
+		if _, err := trial(map[string]any{key: value}); err == nil {
+			t.Errorf("accepted invalid %s", key)
+		}
+	}
+}
+
+func TestBundleRejectsWrongCartridge(t *testing.T) {
+	fake := func(id string) *fstest.MapFile {
+		return &fstest.MapFile{Data: append(make([]byte, 512), []byte("THGB-ROM:"+id+"\x00")...)}
+	}
+	files := fstest.MapFS{readbackBinary: {Data: append(make([]byte, 512), "THGB-BACKUP1\x00"...)}}
+	for _, game := range Profiles {
+		files[game.Firmware+".bin"] = fake(game.Digest)
+	}
+	if err := CheckFirmwareBundle(files); err != nil {
+		t.Fatal(err)
+	}
+	reader := files[readbackBinary]
+	files[readbackBinary] = files["yellow.bin"]
+	if err := CheckFirmwareBundle(files); err == nil {
+		t.Fatal("accepted game firmware as a RAM reader")
+	}
+	files[readbackBinary] = reader
+	files["yellow.bin"] = fake(strings.Repeat("0", 64))
+	if err := CheckFirmwareBundle(files); err == nil {
+		t.Fatal("accepted firmware for the wrong cartridge")
+	}
+}
 
 func TestProfilePackage(t *testing.T) {
 	rom := []byte{1, 2, 3}
@@ -16,7 +84,7 @@ func TestProfilePackage(t *testing.T) {
 	if err := os.WriteFile(path, rom, 0600); err != nil {
 		t.Fatal(err)
 	}
-	yellow := *Profiles[0]
+	yellow := *yellowFixture
 	yellow.Size, yellow.Digest = len(rom), fmt.Sprintf("%x", sha256.Sum256(rom))
 	other := Profile{ID: 42, Title: "Test game", Firmware: "other", Size: len(rom), Digest: yellow.Digest}
 	payloads := fstest.MapFS{

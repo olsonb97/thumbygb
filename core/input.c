@@ -21,12 +21,13 @@ unsigned chord(unsigned raw, uint32_t ms) {
             if (ab == 3 && ms - since <= 48) {
                 since = ms;
                 state = BOTH;
-            } else if (ab != pending) {
+            } else if (ab != 3 && ab != pending) {
                 out |= pending;
                 pending = ab;
                 since = ms;
                 state = ab ? WAIT : IDLE;
             } else if (ms - since >= 36) {
+                // A late second button must not restart the chord window.
                 state = SINGLE;
                 out |= ab;
             }

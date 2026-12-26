@@ -15,6 +15,10 @@ static inline void profile_before(unsigned buttons) {}
 // Guest SRAM still works in RAM. Never mark an unknown format safe to persist.
 static inline void profile_write(uint_fast32_t address) {}
 
+static inline bool profile_save_writing(void) {
+    return false;
+}
+
 static inline bool profile_valid(const uint8_t *save) {
     return false;
 }

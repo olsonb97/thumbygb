@@ -1,6 +1,6 @@
 # Adding a game
 
-A profile pairs an exact cartridge revision with a renderer and save rules. The desktop tool builds a draft without touching a Thumby. Only the English Yellow profile is currently wired into the firmware and desktop app.
+Each supported ROM has a [catalog entry](companion/internal/device/catalog/) and its own firmware binary. The companion chooses the profile by ROM hash and installs one game at a time. Several entries can share a renderer, settings and save rules. Only the installed game uses the two save slots. Switching games backs up the outgoing save to a file you choose.
 
 ## Inspect a cartridge
 
@@ -23,6 +23,7 @@ Use a new directory for each review. Keep ROMs, saves, inputs and generated gall
 | Draft file | Purpose |
 | --- | --- |
 | `identity.json` | ROM size, SHA-256, CRC32 and cartridge metadata |
+| `profile.json` | Starter catalog entry with the exact cartridge identity |
 | `adapter.c` | Replace the centered crop in `draw()` with screen-specific layouts |
 | `profile_hooks.h` | Scanline and sprite selection, input handling and save checks |
 | `screens.csv` | Record screen triggers, input sequences and hardware observations |
@@ -32,7 +33,7 @@ Start with [Yellow’s layout dispatcher](profiles/yellow/layout.c). Check the c
 - Assign stable view IDs in the range 1–255. Zero marks an unclassified screen.
 - Read the low two bits of `g.frame[y][x]` for the Game Boy shade. Draw through [pixels.h](core/pixels.h). Each OLED byte stores eight vertical pixels, least significant bit first.
 - Repaint all 360 bytes on each presentation unless intentionally holding the last page. Check cropped edges, cursor movement, blinking prompts and scene cuts.
-- Keep every scanline until the layouts work. Scanline 143 completes a frame. Include the first frame after each transition when reducing the rendered area. See [Yellow’s hooks](profiles/yellow/profile_hooks.h).
+- Keep every scanline until the layouts work. The core always keeps scanline 143 to complete the frame. Include the first frame after each transition when reducing the rendered area. See [Yellow’s hooks](profiles/yellow/profile_hooks.h).
 - Keep the physical button mapping in [input.c](core/input.c). Use `profile_before` for game-specific input behavior.
 - Use `shade_px` for artwork where you have the original Game Boy shade. Supply the monochrome fallback and the OLED brightness from 0 (black) to 3 (white). Use `px` for solid text and UI, and `lcd_clear` when replacing a screen.
 - If the profile has settings, define `PROFILE_CONFIGURE` as a function that accepts the packed options word. Yellow decodes overworld zoom there and passes its player anchor to `init_field_view()`. At 100%, draw the native crop. For other steps, call `draw_scaled_field()` and keep its source rows available on transitions.
@@ -49,19 +50,27 @@ A recording uses one byte per emulated frame. Combine the following bits or use 
 python tools/profile_lab.py review $rom --draft drafts/mygame --pad drafts/intro.pad --start 600 --frames 750 --every 2 --out build/review-02
 ```
 
-This replays from boot through frame 750 and starts sampling at frame 600. Omit `--pad` for an unattended run. Use `--yellow` in place of `--draft drafts/mygame` to inspect the existing profile with the matching Yellow ROM.
+This replays from boot through frame 750 and starts sampling at frame 600. Omit `--pad` for an unattended run. Omit `--draft` to detect a registered cartridge, or require a specific match with `--profile yellow`.
+
+Use `--save path/to/copy.sav` to start with a validated 32 KiB save. The simulator leaves the input unchanged. Add `--temporal` to compare all three display passes and preview their average brightness. Flicker still needs a hardware check. Use `--profile-bits 0x300` for 70% zoom with the overworld zoom setting.
 
 The tool compares every OLED update with a second run that renders all scanlines. Review `screens.html` for legibility, `frames.csv` for scene changes and `report.json` for coverage and hashes. Both runs share the same layout logic, so a match alone cannot establish readability.
 
 ## Integrate a profile
 
-1. Move the finished renderer into `profiles/<game>/`. Add `firmware.cmake` there to list its C files in `PROFILE_SOURCES`. Use the directory name as the firmware key. The desktop build compiles each registered firmware separately.
-2. Set `PROFILE_ROM_CRC` and `THGB_ROM_BYTES` for the exact ROM. Verify the emulator supports its mapper and RAM banking. Keep the game-specific rules outside [machine.c](core/machine.c).
-3. Identify the final save write and distinguish scratch memory from persistent data. Update `profile_write`, `profile_valid` and the corresponding desktop validator. Confirm that an interrupted write leaves the previous slot readable.
-4. Add a [desktop profile](companion/internal/device/profile.go) with the ROM SHA-256, CRC32, length, language, default save filename, validator, and matching firmware key. Mark sound support and declare any sliders with their bounds, step and default. Leave the sliders empty for games without configurable layouts.
-5. Encode the profile settings in bits 8–31 and decode the same values in `PROFILE_CONFIGURE`. The lower byte is shared firmware configuration. The companion handles its sound and grayscale controls and pairs the verified ROM with the profile’s embedded firmware.
-6. Build the companion with `python build.py` from `companion/`. Release builds compile the firmware bundle once and check the hashes before embedding the same binaries in every desktop package.
-7. Verify both game-switch directions with disposable data. Check button chords, save round trips, same-game updates, restart verification, timing, SRAM use and readability on a physical Thumby before listing support.
+1. Put the renderer’s C files and headers in `profiles/<renderer>/`. The simulator and device compile every `.c` in that directory. Keep test programs elsewhere.
+2. Complete the draft’s `profile.json` and copy it to `companion/internal/device/catalog/<key>.json`. The filename sets the firmware key. Use lowercase letters, digits, underscores and hyphens, starting with a letter. Follow [yellow.json](companion/internal/device/catalog/yellow.json) for the field names.
+3. Use the generated `sha256`, `crc32` and `rom_bytes`. Each build supplies `PROFILE_ROM_SHA256`, `PROFILE_ROM_CRC` and `THGB_ROM_BYTES` to the C code. Give each revision a distinct `save_name`. Only add known older builds of the same cartridge to `restore_digests`, using SHA-256 of the firmware region padded with 0xff to offset 0x70000.
+4. Match `save_format` to a validator in [catalog.go](companion/internal/device/catalog.go). Verify the game’s final save write, timing and checksum before reusing a format. Implement `profile_write`, `profile_save_writing` and `profile_valid` in the renderer. Test incomplete writes and recovery from the previous slot.
+5. Set `sound` and list the visible adaptations in `changes`. Omit `settings` to show only firmware controls. For `overworldZoom`, bits 8–11 encode steps out from 100%. Other settings can use bits 8–31 with a matching Go encoder and C decoder. Bits 0–7 belong to the firmware.
+6. From `companion/`, run `python build.py` and `go test -tags webkit2_41 ./...`. The tests cover two-way game switches, stale files, canceled backups, and recovery with synthetic data. The app checks each embedded firmware against its ROM identity.
+
+Rebuild the firmware bundle after changing a catalog entry. The manifest covers the full catalog, including settings, save rules and renderer selection. Changing a renderer’s C code also requires a rebuild, even when its catalog entry stays the same.
+7. Before listing support, test both switch directions with disposable saves on a Thumby. Confirm the outgoing save is backed up, the new game starts empty, and a same-game settings change keeps the save. Check controls, restart verification, SRAM use and readability.
+
+### Related editions
+
+For Red and Blue, start with two private drafts and compare the memory addresses, bank numbers, menu triggers and save layout. If they match, use one renderer directory for both catalog entries. Isolate confirmed differences in a small table selected by `PROFILE_ROM_CRC`. Replay and test each edition separately. A raw save may be valid for more than one edition, so always check the destination game named in the upload dialog.
 
 | Flash offset | Contents |
 | --- | --- |

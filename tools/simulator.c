@@ -1,11 +1,19 @@
 #include "machine.h"
 
+static void frame(unsigned pad) {
+    tick(pad);
+#if ENABLE_SOUND
+    if (!g.fault)
+        machine_audio_frame(NULL);
+#endif
+}
+
 // Advance by guest frames, including presentation holds.
 int run(int n, int pad) {
     while (n-- && !g.fault) {
-        tick(pad);
-        while (g.hold_ticks)
-            tick(0);
+        frame(pad);
+        while (g.hold_ticks && !g.fault)
+            frame(0);
     }
     return g.fault;
 }

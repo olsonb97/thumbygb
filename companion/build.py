@@ -34,7 +34,7 @@ def copy_docs(stage):
     readme = (repo / "README.md").read_text(encoding="utf-8")
     guide = readme.split("\n## Build the companion\n", 1)[0]
     guide = guide.replace(" · [Add a game](PROFILES.md)", "")
-    guide = guide.replace("[Pokémon Yellow](profiles/yellow/)", "Pokémon Yellow")
+    guide = re.sub(r"\[([^\]]+)\]\(profiles/[a-z0-9_-]+/\)", r"\1", guide)
     (stage / "README.md").write_text(guide.rstrip() + "\n", encoding="utf-8")
     # Copy only the screenshots referenced by the guide.
     for name in sorted(set(re.findall(r"docs/screens/[\w-]+\.png", guide))):
@@ -67,6 +67,8 @@ def licenses(target, output):
 
 
 def build(target, firmware_dir=None, expected_sha256=None):
+    # Validate with the app's own save validators and settings registry.
+    subprocess.run(["go", "test", "-run", "^TestCatalog$", "./internal/device"], check=True)
     if firmware_dir is None:
         build_firmware()
         firmware_dir = FIRMWARE_DIR

@@ -98,6 +98,15 @@ func TestStockRestoreNeedsReconnect(t *testing.T) {
 			if s.writes != 1 || (err == nil) != (state == "reconnected") {
 				t.Fatal("incorrect restore result", err)
 			}
+			if state == "reconnected" {
+				if !s.find().StockConfirmed {
+					t.Fatal("restored stock firmware was not recognized")
+				}
+				s.id = "FEDCBA9876543210"
+				if s.find().StockConfirmed {
+					t.Fatal("stock confirmation transferred to another device")
+				}
+			}
 		})
 	}
 }
