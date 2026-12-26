@@ -21,6 +21,7 @@ type deviceClient interface {
 	Find(*device.Board) (*device.Board, error)
 	Flash(device.Board, *device.Image, device.SaveBackupPicker, device.Progress) error
 	BackupFirmware(device.Board, string, device.Progress) error
+	RestoreFirmware(device.Board, *device.FirmwareBackup, device.Progress) error
 	Upload(device.Board, []byte, device.SaveBackupPicker, device.Progress) error
 	Download(device.Board, string, os.FileInfo, device.Progress) error
 }
@@ -33,7 +34,7 @@ type desktop struct {
 }
 
 func newApp() *App {
-	return &App{client: device.New(), ui: desktop{
+	return &App{client: device.New(firmwareBundle()), ui: desktop{
 		open: wr.OpenFileDialog, save: wr.SaveFileDialog, message: wr.MessageDialog,
 		emit: wr.EventsEmit,
 	}}
@@ -54,14 +55,18 @@ type App struct {
 }
 
 type Game struct {
-	Label   string
-	Sound   bool
-	Sliders []device.Slider
+	ID                      uint32
+	Title, Language, Digest string
+	ROMBytes                int
+	Sound                   bool
+	Sliders                 []device.Slider
+	Changes                 []string
 }
 type State struct {
-	Device, Firmware, Detail                 string
-	Connected, Ready, CanDownload, CanBackup bool
-	Revision                                 int
+	Device, Firmware, Detail                         string
+	Online, Connected, Ready, CanDownload, CanBackup bool
+	CanRestore                                       bool
+	Revision                                         int
 }
 
 func (a *App) startup(ctx context.Context) {
@@ -101,7 +106,10 @@ func (a *App) end() {
 func (a *App) Games() []Game {
 	var games []Game
 	for _, g := range device.Profiles {
-		games = append(games, Game{Label: g.Title + "  ·  " + g.Language, Sound: g.Sound, Sliders: g.Sliders})
+		games = append(games, Game{
+			ID: g.ID, Title: g.Title, Language: g.Language, Digest: g.Digest, ROMBytes: g.Size,
+			Sound: g.Sound, Sliders: g.Sliders, Changes: g.Changes,
+		})
 	}
 	return games
 }
@@ -123,8 +131,8 @@ func (a *App) Poll() (State, error) {
 		return State{Device: "Connect a powered Thumby", Revision: a.revision}, nil
 	}
 	state := State{
-		Connected: b.Stock || b.Ready(), Ready: b.Ready(), CanDownload: b.CanDownload(),
-		CanBackup: true, Revision: a.revision, Device: "Unknown firmware", Firmware: "unknown",
+		Online: true, Connected: b.Stock || b.Ready(), Ready: b.Ready(), CanDownload: b.CanDownload(),
+		CanBackup: !b.Dirty, CanRestore: b.CanRestore(), Revision: a.revision, Device: "Unknown firmware", Firmware: "unknown",
 	}
 	switch {
 	case b.Stock:
@@ -135,8 +143,6 @@ func (a *App) Poll() (State, error) {
 	details := []string{}
 	if b.Boot.Root != "" {
 		details = append(details, "RP2040 bootloader")
-	} else if b.Name != "" {
-		details = append(details, filepath.Base(b.Name))
 	}
 	switch {
 	case b.Stopped:
@@ -146,7 +152,6 @@ func (a *App) Poll() (State, error) {
 		}
 	case b.Dirty:
 		details = append(details, "Saving…")
-		state.CanBackup = false
 	}
 	state.Detail = strings.Join(details, "  ·  ")
 	return state, nil
@@ -155,39 +160,29 @@ func (a *App) Poll() (State, error) {
 type FileChoice struct {
 	Name    string
 	Problem string
+	GameID  *uint32
 }
 
-func (a *App) Choose(index int, browse bool) (FileChoice, error) {
+func (a *App) Choose() (FileChoice, error) {
 	if !a.begin(false) {
 		return FileChoice{}, errBusy
 	}
 	defer a.end()
-	if index < 0 || index >= len(device.Profiles) {
-		return FileChoice{}, errors.New("choose a game first")
-	}
-	game := device.Profiles[index]
-	if !browse || game != a.game {
-		a.game, a.path = nil, ""
-	}
 	path, err := a.ui.open(a.ctx, wr.OpenDialogOptions{
-		Title:   "Choose the " + game.Title + " game file",
+		Title:   "Choose a Game Boy ROM",
 		Filters: []wr.FileFilter{{DisplayName: "Game Boy files", Pattern: "*.gb;*.gbc;*.GB;*.GBC"}},
 	})
-	if err != nil {
+	if err != nil || path == "" {
 		return FileChoice{}, err
 	}
-	if path == "" {
-		if a.game == nil {
-			return FileChoice{}, nil
-		}
-		path = a.path
-	}
 	choice := FileChoice{Name: filepath.Base(path)}
-	if _, err = game.ReadROM(path); err != nil {
+	game, err := device.IdentifyROM(path)
+	if err != nil {
 		a.game, a.path = nil, ""
 		choice.Problem = err.Error()
 		return choice, nil
 	}
+	choice.GameID = &game.ID
 	a.game = game
 	a.path = path
 	return choice, nil
@@ -268,8 +263,14 @@ func (a *App) BackupFirmware(revision int) (string, error) {
 	if b.Dirty {
 		return "", errors.New("wait for the device to finish saving")
 	}
-	if !b.Stock && !b.Dump && b.Boot.Root == "" {
+	if !b.Stock && b.Serial == "" && b.Boot.Root == "" {
 		return "", errors.New("restart your Thumby in RP2040 bootloader mode, then try again when the RPI-RP2 drive appears")
+	}
+	if b.Stock || !b.Dump {
+		ok, err := a.confirm("Back up firmware", "Your Thumby will restart after you choose where to save the backup. Save any in-game progress first.")
+		if err != nil || !ok {
+			return "", err
+		}
 	}
 	path, err := a.pickBackup("Save firmware backup", "Thumby firmware", ".uf2", firmwareBackupFilter)
 	if err != nil || path == "" {
@@ -285,6 +286,51 @@ func (a *App) BackupFirmware(revision int) (string, error) {
 
 func (a *App) progress(last *string) device.Progress {
 	return func(s string) { *last = s; a.ui.emit(a.ctx, "progress", s) }
+}
+
+func (a *App) RestoreFirmware(revision int) (string, error) {
+	if !a.begin(false) {
+		return "", errBusy
+	}
+	defer a.end()
+	if revision != a.revision {
+		return "", errDeviceChanged
+	}
+	if a.board == nil || !a.board.CanRestore() {
+		return "", errors.New("connect a ready Thumby or start it in bootloader mode")
+	}
+	warning := "Restoring a backup replaces all firmware, files, and saves on your Thumby. You’ll confirm again after the file is checked. Keep USB connected."
+	if a.board.Boot.Root != "" {
+		warning += "\n\nBootloader mode cannot identify your board. Make sure the only RP2040 connected is your Thumby."
+	}
+	ok, err := a.confirm("Restore firmware", warning)
+	if err != nil || !ok {
+		return "", err
+	}
+	path, err := a.ui.open(a.ctx, wr.OpenDialogOptions{
+		Title: "Choose a firmware backup", Filters: []wr.FileFilter{firmwareBackupFilter},
+	})
+	if err != nil || path == "" {
+		return "", err
+	}
+	var status string
+	report := a.progress(&status)
+	report("Checking firmware backup…")
+	backup, err := device.ReadFirmwareBackup(a.ctx, path, firmwareBundle())
+	if err != nil {
+		return "", err
+	}
+	msg := fmt.Sprintf("Verified %s.\n\nRestore %s to your Thumby now? This replaces all current files and saves.", backup.Firmware, filepath.Base(path))
+	ok, err = a.confirm("Verified firmware backup", msg)
+	if err != nil || !ok {
+		return "", err
+	}
+	b := *a.board
+	a.board = nil
+	if err = a.client.RestoreFirmware(b, backup, report); err != nil {
+		return status, err
+	}
+	return status, nil
 }
 
 var saveFileFilter = wr.FileFilter{DisplayName: "Game Boy save", Pattern: "*.sav;*.SAV"}
@@ -355,8 +401,9 @@ func (a *App) Download(revision int) (string, error) {
 	switch strings.ToLower(filepath.Ext(name)) {
 	case "":
 		path += ".sav"
-	case ".gb", ".gbc", ".rom", ".bin", ".uf2", ".exe":
-		return "", errors.New("choose a save filename. Game, firmware and application files cannot be replaced")
+	case ".sav":
+	default:
+		return "", errors.New("choose a .sav filename for the download")
 	}
 	info, err := os.Lstat(path)
 	if err == nil {

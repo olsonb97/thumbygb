@@ -2,6 +2,7 @@ package device
 
 import (
 	"bytes"
+	"crypto/rand"
 	"errors"
 	"os"
 	"path/filepath"
@@ -19,12 +20,28 @@ func verifyFile(path string, expected []byte) error {
 }
 
 func writeFile(path string, data []byte, previous os.FileInfo) error {
-	f, err := os.CreateTemp(filepath.Dir(path), ".thumbygb-*")
+	dir := filepath.Dir(path)
+	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return err
 	}
-	tmp := f.Name()
-	defer os.Remove(tmp)
+	defer root.Close()
+	// A boot drive can appear during a transfer. Even a temporary file
+	// containing UF2 blocks could program it, regardless of the filename.
+	boot, err := checkMarker(root)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if boot {
+		return errors.New("save the backup to your computer, outside the RPI-RP2 boot drive")
+	}
+	name := ".thumbygb-" + rand.Text()
+	f, err := root.OpenFile(name, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0600)
+	if err != nil {
+		return err
+	}
+	tmp := filepath.Join(dir, name)
+	defer root.Remove(name)
 	if _, err = f.Write(data); err == nil {
 		err = f.Sync()
 	}
@@ -34,6 +51,13 @@ func writeFile(path string, data []byte, previous os.FileInfo) error {
 	}
 	if closeErr != nil {
 		return closeErr
+	}
+	created, err := root.Lstat(name)
+	if err != nil {
+		return err
+	}
+	if current, err := os.Lstat(tmp); err != nil || !os.SameFile(created, current) {
+		return errors.New("the backup destination changed during the transfer")
 	}
 	if err = verifyFile(tmp, data); err != nil {
 		return err
@@ -46,7 +70,7 @@ func writeFile(path string, data []byte, previous os.FileInfo) error {
 			now.Size() != previous.Size() || !now.ModTime().Equal(previous.ModTime()) {
 			return errors.New("destination changed during the download. Choose the file again")
 		}
-		err = os.Rename(tmp, path)
+		err = root.Rename(name, filepath.Base(path))
 	} else {
 		// Publish the verified bytes in one step. A new file created by
 		// another application while we read the save must win this race.

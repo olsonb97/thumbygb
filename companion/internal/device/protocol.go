@@ -39,7 +39,7 @@ func endpoints() ([]endpoint, error) {
 			continue
 		}
 		pid := strings.ToUpper(p.PID)
-		if pid != "0003" && pid != "000f" {
+		if pid != "0003" && pid != "000F" {
 			result = append(result, endpoint{
 				Name: p.Name, USBSerial: p.SerialNumber, Stock: pid == "0005",
 				Other: pid != "0005" && pid != "000A",

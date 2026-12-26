@@ -31,7 +31,7 @@ target_compile_definitions(ThumbyGB PRIVATE
     ENABLE_SOUND=1
     MINIGB_APU_AUDIO_FORMAT_S16SYS=1
     AUDIO_SAMPLE_RATE=11946
-    PICO_STDIO_USB_STDOUT_TIMEOUT_US=15000
+    PICO_STDIO_USB_STDOUT_TIMEOUT_US=250000
     PICO_STACK_SIZE=4096
     USBD_PRODUCT="ThumbyGB"
     PICO_STDIO_USB_ENABLE_RESET_VIA_BAUD_RATE=0
@@ -44,3 +44,15 @@ pico_set_binary_type(ThumbyGB copy_to_ram)
 pico_enable_stdio_usb(ThumbyGB 1)
 pico_enable_stdio_uart(ThumbyGB 0)
 pico_add_bin_output(ThumbyGB)
+
+add_executable(ThumbyGBReadback device/readback.c)
+target_include_directories(ThumbyGBReadback PRIVATE core)
+target_link_libraries(ThumbyGBReadback PRIVATE pico_stdlib hardware_flash hardware_watchdog)
+target_compile_definitions(ThumbyGBReadback PRIVATE
+    USBD_PRODUCT="ThumbyGB Firmware Backup"
+    PICO_STDIO_USB_ENABLE_RESET_VIA_BAUD_RATE=0
+)
+pico_set_binary_type(ThumbyGBReadback no_flash)
+pico_enable_stdio_usb(ThumbyGBReadback 1)
+pico_enable_stdio_uart(ThumbyGBReadback 0)
+pico_add_bin_output(ThumbyGBReadback)

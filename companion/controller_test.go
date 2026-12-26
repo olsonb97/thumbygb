@@ -56,6 +56,10 @@ func (c *fakeClient) BackupFirmware(_ device.Board, path string, report device.P
 	return nil
 }
 
+func (c *fakeClient) RestoreFirmware(_ device.Board, _ *device.FirmwareBackup, _ device.Progress) error {
+	return errors.New("unexpected restore")
+}
+
 type dialogs struct {
 	open, save, choice, question, dir string
 	events, picks                     int
@@ -129,7 +133,7 @@ func TestTargetChangeWhilePolling(t *testing.T) {
 	}
 	c.board.Stopped = true
 	stopped, _ := a.Poll()
-	if !stopped.CanDownload || stopped.Ready || stopped.Connected {
+	if !stopped.CanDownload || stopped.Ready || stopped.Connected || stopped.CanBackup || stopped.CanRestore {
 		t.Fatal(stopped)
 	}
 	c.board.Game = nil
@@ -158,6 +162,10 @@ func TestSaveDialogsWithoutROM(t *testing.T) {
 	d.save = filepath.Join(d.dir, "recovery.UF2")
 	if _, err := a.Download(rev); err == nil || c.download != filepath.Join(d.dir, "save.sav") {
 		t.Fatal("would create a save with a firmware extension")
+	}
+	d.save = filepath.Join(d.dir, "notes.txt")
+	if _, err := a.Download(rev); err == nil || c.download != filepath.Join(d.dir, "save.sav") {
+		t.Fatal("accepted a non-save download destination")
 	}
 	d.open = filepath.Join(d.dir, "save.sav")
 	save := make([]byte, device.SaveSize)
@@ -192,25 +200,29 @@ func TestROMAndConfirmation(t *testing.T) {
 		t.Fatal("no games")
 	}
 	state, _ := a.Poll()
-	if _, err := a.Choose(-1, false); err == nil {
-		t.Fatal("invalid index")
-	}
 	d.open = filepath.Join(d.dir, "wrong.gb")
 	if err := os.WriteFile(d.open, make([]byte, device.Profiles[0].Size), 0600); err != nil {
 		t.Fatal(err)
 	}
 	a.game, a.path = device.Profiles[0], "previous.gb"
-	choice, err := a.Choose(0, true)
+	choice, err := a.Choose()
 	if err != nil || choice.Name != "wrong.gb" || choice.Problem == "" || a.game != nil || a.path != "" {
 		t.Fatal("invalid ROM must show its filename and clear the previous selection", choice, err)
 	}
 	if _, err := a.Flash(state.Revision, testSettings(100, false)); err == nil || c.image != nil {
 		t.Fatal("rejected ROM enabled flashing")
 	}
-	// A private test profile never enters the production list.
 	game := *device.Profiles[0]
 	game.Digest = fmt.Sprintf("%x", sha256.Sum256(make([]byte, game.Size)))
-	a.game, a.path = &game, d.open
+	func() {
+		profiles := device.Profiles
+		defer func() { device.Profiles = profiles }()
+		device.Profiles = []*device.Profile{&game}
+		choice, err := a.Choose()
+		if err != nil || choice.GameID == nil || *choice.GameID != game.ID || a.game != &game || a.path != d.open {
+			t.Fatal("ROM did not select its profile", choice, err)
+		}
+	}()
 	c.board.Game = &game
 	state, _ = a.Poll()
 	if _, err := a.Flash(state.Revision, testSettings(110, true)); err == nil {
@@ -251,23 +263,18 @@ func TestPackagedAssets(t *testing.T) {
 
 func TestStockBackupIsSeparateFromFlashing(t *testing.T) {
 	a, c, d := setup(t)
-	normal, err := a.Poll()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := a.BackupFirmware(normal.Revision); err == nil || d.picks != 0 {
-		t.Fatal("opened stock backup on a custom device", err)
-	}
 	c.board.Stock = true
 	c.board.Game, c.board.Seq = nil, 0
 	stock, err := a.Poll()
 	if err != nil || stock.Firmware != "stock" || stock.Device != "Stock Firmware" || !stock.CanBackup {
 		t.Fatal(stock, err)
 	}
+	d.choice = "Yes"
 	if result, err := a.BackupFirmware(stock.Revision); err != nil || result != "" || d.picks != 1 || c.backup != "" {
 		t.Fatal("canceled backup touched the device", err)
 	}
 	d.save = filepath.Join(d.dir, "restore")
+	d.choice = "Yes"
 	if result, err := a.BackupFirmware(stock.Revision); err != nil || result != "Saved restore.uf2." || c.backup != d.save+".uf2" ||
 		!strings.HasSuffix(d.lastPicker.DefaultFilename, ".uf2") || c.image != nil {
 		t.Fatal(result, err, c.backup, d.lastPicker)
@@ -286,11 +293,47 @@ func TestStockBackupIsSeparateFromFlashing(t *testing.T) {
 	}
 }
 
+func TestLegacyFirmwareBackupRequiresRebootConfirmation(t *testing.T) {
+	a, c, d := setup(t)
+	d.save = filepath.Join(d.dir, "legacy.uf2")
+	state, err := a.Poll()
+	if err != nil || !state.CanBackup {
+		t.Fatal(state, err)
+	}
+	if result, err := a.BackupFirmware(state.Revision); err != nil || result != "" || c.backup != "" || d.picks != 0 || !strings.Contains(d.question, "will restart") {
+		t.Fatal(result, err, c.backup, d.question)
+	}
+	d.choice = "Yes"
+	if result, err := a.BackupFirmware(state.Revision); err != nil || result != "Saved legacy.uf2." || c.backup != d.save {
+		t.Fatal(result, err, c.backup)
+	}
+}
+
+func TestRestoreConfirmsBeforeOpeningPicker(t *testing.T) {
+	a, _, d := setup(t)
+	state, err := a.Poll()
+	if err != nil || !state.CanRestore {
+		t.Fatal(state, err)
+	}
+	opens := 0
+	a.ui.open = func(context.Context, wr.OpenDialogOptions) (string, error) {
+		opens++
+		return "", nil
+	}
+	if _, err := a.RestoreFirmware(state.Revision); err != nil || opens != 0 || d.question == "" {
+		t.Fatal("declining restore must skip the file picker", opens, d.question, err)
+	}
+	d.choice = "Yes"
+	if _, err := a.RestoreFirmware(state.Revision); err != nil || opens != 1 {
+		t.Fatal("confirming restore must open the file picker", opens, err)
+	}
+}
+
 func TestInstalledFirmwareStatusAndBackup(t *testing.T) {
 	a, c, d := setup(t)
 	c.board.Dump = true
 	state, err := a.Poll()
-	if err != nil || state.Device != c.board.Game.Title || state.Firmware != "profile" || state.Detail != "COM5" || !state.CanBackup {
+	if err != nil || state.Device != c.board.Game.Title || state.Firmware != "profile" || state.Detail != "" || !state.Online || !state.CanBackup {
 		t.Fatal(state, err)
 	}
 	d.save = filepath.Join(d.dir, "installed.uf2")
@@ -298,6 +341,7 @@ func TestInstalledFirmwareStatusAndBackup(t *testing.T) {
 		t.Fatal(result, err, c.backup)
 	}
 	c.board.Game, c.board.Dump = nil, false
+	c.board.Serial = ""
 	state, err = a.Poll()
 	if err != nil || state.Device != "Unknown firmware" || state.Firmware != "unknown" || !state.CanBackup || state.Ready || state.CanDownload {
 		t.Fatal(state, err)

@@ -3,12 +3,14 @@
 #include "hardware/spi.h"
 #include "pico/multicore.h"
 #include "pico/critical_section.h"
+#include "pico/sem.h"
 #include "pico/stdlib.h"
 #include <string.h>
 
 static critical_section_t mailbox;
+static semaphore_t new_frame;
 static uint8_t pending[3][LCD_BYTES], scanout[3][LCD_BYTES];
-static unsigned submitted;
+static unsigned submitted, displayed;
 static bool pending_gray, worker_ready;
 
 static void send(bool data, const uint8_t *bytes, size_t len) {
@@ -59,6 +61,8 @@ static void display_worker(void) {
     unsigned shown = 0;
     bool gray = false;
     while (true) {
+        if (!gray)
+            sem_acquire_blocking(&new_frame);
         critical_section_enter_blocking(&mailbox);
         unsigned frame = submitted;
         bool next_gray = pending_gray;
@@ -75,10 +79,11 @@ static void display_worker(void) {
         if (gray) {
             for (unsigned i = 0; i < 3; i++)
                 shade_scan(scanout[i]);
-        } else {
-            if (frame != shown)
-                window(scanout[0]);
-            busy_wait_us_32(500);
+        } else if (frame != shown) {
+            window(scanout[0]);
+            critical_section_enter_blocking(&mailbox);
+            displayed = frame;
+            critical_section_exit(&mailbox);
         }
         shown = frame;
     }
@@ -90,6 +95,20 @@ void display_show(const uint8_t *mono, const uint8_t *planes) {
     memcpy(pending, planes ? planes : mono, planes ? sizeof pending : LCD_BYTES);
     submitted++;
     critical_section_exit(&mailbox);
+    sem_release(&new_frame);
+}
+
+void display_card(const uint8_t *mono) {
+    display_show(mono, NULL);
+    // Core 1 must finish the mono transfer before flash lockout pauses it.
+    for (;;) {
+        critical_section_enter_blocking(&mailbox);
+        bool ready = displayed == submitted;
+        critical_section_exit(&mailbox);
+        if (ready)
+            return;
+        sleep_us(100);
+    }
 }
 
 void display_init(void) {
@@ -114,6 +133,7 @@ void display_init(void) {
     normal_scan();
     window(g.lcd);
     critical_section_init(&mailbox);
+    sem_init(&new_frame, 0, 1);
     multicore_launch_core1(display_worker);
     bool ready;
     do {

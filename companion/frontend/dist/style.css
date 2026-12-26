@@ -6,11 +6,18 @@
   --teal: #00685b;
   --navy: #152433;
   --muted: #4c6071;
-  --line: #cdd8df;
+  --line: #bac9d3;
 }
 * { box-sizing: border-box; }
-body, h1, h2, h3, p, dl, dd { margin: 0; }
-body { user-select: none; -webkit-user-select: none; }
+body, h1, h2, h3, p { margin: 0; }
+body {
+  height: 100vh;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  overflow: hidden;
+  user-select: none;
+  -webkit-user-select: none;
+}
 [hidden] { display: none !important; }
 
 header {
@@ -31,21 +38,20 @@ h1 { font-size: 25px; letter-spacing: -.5px; }
 
 main {
   display: grid;
-  align-items: start;
-  grid-template-columns: minmax(0, 1fr) minmax(185px, 29%);
+  grid-template-columns: minmax(0, 1fr) minmax(225px, 35%);
   gap: 16px;
   padding: 16px 20px 20px;
-  max-width: 900px;
-  margin: auto;
+  min-height: 0;
 }
-.panel { min-width: 0; background: white; border: 1px solid var(--line); border-radius: 6px; padding: 16px; }
-.install { display: grid; gap: 12px; }
+.panel { min-width: 0; min-height: 0; background: white; border: 2px solid var(--line); border-radius: 6px; padding: 16px; }
+.install { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; gap: 12px; }
+.install-settings { display: grid; align-content: start; gap: 12px; overflow: auto; }
 h2 { font-size: 18px; line-height: 1.2; }
-h3, label, .field-label { font-size: 14px; font-weight: 650; }
-.game { display: grid; gap: 6px; min-width: 0; }
-.file-picker { display: flex; align-items: center; gap: 10px; margin-top: 4px; }
-.file-detail { flex: 1; min-width: 0; }
+h3, label { font-size: 14px; font-weight: 650; }
+.file-picker { display: flex; align-items: center; gap: 10px; }
 #file {
+  flex: 1;
+  min-width: 0;
   display: block;
   font-size: 13px;
   color: var(--muted);
@@ -54,10 +60,11 @@ h3, label, .field-label { font-size: 14px; font-weight: 650; }
   white-space: nowrap;
 }
 #file.valid { color: var(--teal); }
+#file-problem:not(:empty) { margin-top: 6px; }
 #file.invalid, .status.error, #device.error { color: #a52b20; }
 
 button, select {
-  border: 1px solid #aebfc8;
+  border: 2px solid #94aab8;
   border-radius: 4px;
   min-height: 34px;
   padding: 0 10px;
@@ -76,7 +83,7 @@ button:disabled, select:disabled { background: #edf1f3; border-color: var(--line
 input { accent-color: var(--teal); margin: 0; cursor: pointer; }
 input:disabled { cursor: default; }
 
-.settings { min-width: 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 5px; }
+.settings { min-width: 0; padding: 10px 12px; border: 2px solid var(--line); border-radius: 5px; }
 .settings h3 { margin-bottom: 8px; }
 #profile-fields { display: grid; gap: 8px; }
 .setting-row, .grayscale, .firmware-fields { display: grid; align-items: center; gap: 4px 8px; }
@@ -90,25 +97,42 @@ output { text-align: right; font-size: 13px; font-weight: 650; color: var(--teal
 .grayscale label { white-space: nowrap; }
 .grayscale select { min-height: 32px; font-size: 13px; padding: 0 6px; }
 
-.controls { display: flex; padding: 8px 0; border-radius: 5px; background: #bdd7d1; color: #173d36; }
-.controls div { flex: 1; min-width: 0; padding: 0 9px; }
-.controls div + div { border-left: 1px solid #90b8af; }
-dt { font-weight: 700; font-size: 12px; }
-dd { font-weight: 650; font-size: 13px; margin-top: 2px; }
 .flash-actions { display: grid; gap: 8px; }
 #flash { width: 100%; min-height: 40px; color: white; background: var(--teal); border-color: var(--teal); }
 #flash:hover:enabled { background: #00554c; }
 #flash:disabled { background: #e2e9ed; color: #5e6e7e; border-color: var(--line); }
 
-.device-panel { display: grid; gap: 12px; }
-#device { font-size: 14px; color: var(--muted); overflow-wrap: anywhere; }
-#device[data-firmware] { font-weight: 650; }
-#device[data-firmware="profile"] { color: var(--teal); }
+.device-panel { display: flex; flex-direction: column; gap: 12px; overflow-y: auto; }
+.device-panel > :not(.supported) { flex: none; }
+.device-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+#connection { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; font-weight: 650; }
+#connection::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: #ba3e36; }
+#connection[data-online="true"]::before { background: #218358; }
+.device-identity { text-align: center; }
+#device { font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
 #device[data-firmware="stock"] { color: #245982; }
 #device[data-firmware="unknown"] { color: #85511c; }
 #device-detail { margin-top: 3px; font-size: 12px; color: var(--muted); }
 #device-detail:empty { display: none; }
-.saves, .firmware-tools { display: grid; gap: 8px; padding-top: 12px; border-top: 1px solid var(--line); }
+.saves, .firmware-tools { display: grid; gap: 8px; padding-top: 12px; border-top: 2px solid var(--line); }
+.supported {
+  flex: 1;
+  min-height: 88px;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  border: 2px solid var(--line);
+  border-radius: 5px;
+  overflow: hidden;
+}
+.supported h3 { padding: 9px 12px; border-bottom: 2px solid var(--line); }
+#supported-games { overflow-y: auto; }
+#supported-games details + details { border-top: 2px solid var(--line); }
+#supported-games summary { padding: 9px 12px; font-size: 13px; font-weight: 650; cursor: pointer; }
+#supported-games summary:focus-visible { outline-offset: -3px; }
+.game-profile { display: grid; gap: 6px; padding: 0 12px 12px; font-size: 12px; }
+.game-profile ul { margin: 0; padding-left: 16px; }
+.game-profile code { overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
+.game-profile button { min-height: 28px; justify-self: start; font-size: 12px; }
 #backup-firmware {
   width: 100%;
   color: var(--teal);
@@ -117,10 +141,15 @@ dd { font-weight: 650; font-size: 13px; margin-top: 2px; }
 }
 #backup-firmware:hover:enabled { background: #d1e9e5; border-color: var(--teal); }
 #backup-firmware:disabled { background: #edf1f3; color: #5e6e7e; border-color: var(--line); }
+.firmware-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+.firmware-actions button { padding: 0 6px; font-size: 13px; white-space: normal; }
+#restore-firmware:enabled { background: #a52b20; color: white; border-color: #a52b20; }
+#restore-firmware:hover:enabled { background: #842219; border-color: #842219; }
 .save-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .save-actions button { flex: 1 0 auto; padding: 0 6px; font-size: 13px; }
 #save-state, .status { font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
 .status { user-select: text; -webkit-user-select: text; }
+#device, #status, #firmware-status, #save-status { max-height: 4em; overflow: auto; }
 #save-state:empty, .status:empty { display: none; }
 
 @media (max-width: 700px), (max-height: 575px) {
@@ -128,15 +157,10 @@ dd { font-weight: 650; font-size: 13px; margin-top: 2px; }
   header { padding: 10px 16px; }
   .panel { padding: 10px; }
   .install { gap: 6px; }
-  .game { gap: 4px; }
   .settings { padding: 8px 10px; }
   .settings h3 { margin-bottom: 5px; }
   .firmware-fields { grid-template-columns: auto minmax(0, 1fr); gap: 8px; }
   .grayscale { gap: 3px; grid-template-columns: 1fr; }
   .grayscale label { font-size: 13px; }
   .grayscale select { min-height: 29px; }
-  .controls { padding: 7px 0; }
-}
-@media (max-width: 540px) {
-  main { grid-template-columns: minmax(0, 1fr); }
 }

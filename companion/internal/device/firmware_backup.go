@@ -1,17 +1,31 @@
 package device
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"hash/crc32"
 	"io"
-	"os"
-	"os/exec"
+	"io/fs"
 	"path/filepath"
 	"strings"
 	"time"
 )
+
+const readbackBinary = "_readback.bin"
+
+func readbackUF2(bundle fs.FS) ([]byte, error) {
+	bin, err := fs.ReadFile(bundle, readbackBinary)
+	if err != nil {
+		return nil, fmt.Errorf("firmware backup reader unavailable: %w", err)
+	}
+	if len(bin) <= 256 || len(bin) > 0x40000 {
+		return nil, errors.New("invalid firmware backup reader size")
+	}
+	data := make([]byte, (len(bin)+255)&^255)
+	copy(data, bin)
+	// This UF2 targets SRAM exclusively. It cannot program the flash chip.
+	return encodeUF2(uf2Region{0x20000000, data}), nil
+}
 
 func (c *Client) BackupFirmware(b Board, path string, report Progress) error {
 	if path == "" {
@@ -40,10 +54,10 @@ func (c *Client) BackupFirmware(b Board, path string, report Progress) error {
 	switch {
 	case b.Stock:
 		return c.BackupStock(b, path, report)
-	case b.Boot.Root != "":
-		return c.backupBootDrive(b.Boot, path, report)
 	case b.Dump && b.Serial != "" && !b.Dirty:
 		return c.backupInstalled(b, path, report)
+	case b.Boot.Root != "" || b.Serial != "" && !b.Dirty:
+		return c.backupWithReader(b, path, report)
 	default:
 		return errors.New("put your Thumby in the RP2040 bootloader to back up this firmware")
 	}
@@ -58,36 +72,44 @@ func (c *Client) backupInstalled(b Board, path string, report Progress) error {
 	if err := l.confirmBoard(b); err != nil {
 		return err
 	}
+	data, err := l.readFlash(report)
+	if err != nil {
+		return err
+	}
+	if err := l.confirmBoard(b); err != nil {
+		return err
+	}
+	return saveFirmware(path, data)
+}
+
+func (l *link) readFlash(report Progress) ([]byte, error) {
 	report("Reading firmware and saves…")
 	header, err := l.ask("DUMP")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	fields := strings.Fields(header)
 	if len(fields) != 3 || fields[0] != "DUMP" || fields[1] != fmt.Sprint(FlashSize) {
-		return errors.New("the Thumby did not start a full firmware backup")
+		return nil, errors.New("the Thumby did not start a full firmware backup")
 	}
 	checksum, err := number(fields[2], 16)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	data := make([]byte, FlashSize)
 	l.reader.deadline = time.Now().Add(90 * time.Second)
 	for offset := 0; offset < len(data); offset += 32768 {
 		if _, err := io.ReadFull(l.in, data[offset:offset+32768]); err != nil {
-			return fmt.Errorf("firmware backup ended early: %w", err)
+			return nil, fmt.Errorf("firmware backup ended early: %w", err)
 		}
 		if (offset+32768)%262144 == 0 {
 			report(fmt.Sprintf("Reading firmware and saves · %d%%", 100*(offset+32768)/len(data)))
 		}
 	}
 	if crc32.ChecksumIEEE(data) != checksum {
-		return errors.New("firmware backup checksum did not match the device")
+		return nil, errors.New("firmware backup checksum did not match the device")
 	}
-	if err := l.confirmBoard(b); err != nil {
-		return err
-	}
-	return saveFirmware(path, data)
+	return data, nil
 }
 
 func saveFirmware(path string, data []byte) error {
@@ -101,50 +123,98 @@ func saveFirmware(path string, data []byte) error {
 	return writeFile(path, restore, nil)
 }
 
-func (c *Client) backupBootDrive(boot volume, path string, report Progress) error {
-	checkDrive := func() error {
-		found, err := c.drives()
+func (c *Client) backupWithReader(b Board, path string, report Progress) error {
+	payload, err := readbackUF2(c.bundle)
+	if err != nil {
+		return err
+	}
+	drive := b.Boot
+	var before metadata
+	if drive.Root == "" {
+		report("Restarting Thumby for backup…")
+		before, err = c.rebootInstalled(b)
 		if err != nil {
 			return err
 		}
-		if len(found) != 1 || found[0] != boot {
-			return errors.New("the RP2040 boot drive changed. Reconnect your Thumby and retry")
+		drive, err = c.waitBootDrive()
+		if err != nil {
+			return err
 		}
-		return nil
 	}
-	if err := checkDrive(); err != nil {
+	writeErr := c.writeBootUF2(drive, payload, func() { report("Starting the backup reader…") })
+	var flush *flushError
+	if writeErr != nil && !errors.As(writeErr, &flush) {
+		return writeErr
+	}
+	l, err := c.waitReadback()
+	if err != nil {
+		return errors.Join(err, writeErr)
+	}
+	data, err := l.readFlash(report)
+	// Always give control back to the installed firmware. The RAM reader
+	// also reboots on its own if the serial connection disappears.
+	_ = l.send("TGB RUN\n")
+	_ = l.Close()
+	if err != nil {
 		return err
 	}
-	tool, err := exec.LookPath("picotool")
-	if err != nil {
-		return errors.New("install Raspberry Pi picotool and add it to PATH to read firmware in bootloader mode")
+	if b.Serial != "" && crc32.ChecksumIEEE(data[:GameEnd]) != before.Firmware {
+		return errors.New("the firmware read back differs from the Thumby that restarted")
 	}
-	dir, err := os.MkdirTemp("", "thumbygb-readback-*")
-	if err != nil {
-		return err
-	}
-	defer os.RemoveAll(dir)
-	image := filepath.Join(dir, "flash.bin")
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
-	defer cancel()
-	// Select only RP2040 BOOTSEL targets. picotool refuses ambiguous devices.
-	cmd := exec.CommandContext(ctx, tool, "save", "-r", "0x10000000", "0x10200000",
-		"-v", image, "-t", "bin", "--vid", "0x2e8a", "--pid", "0x0003")
-	hideToolWindow(cmd)
-	report("Reading and verifying RP2040 flash…")
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		if detail := strings.TrimSpace(string(output)); detail != "" {
-			return fmt.Errorf("picotool could not read the bootloader: %s", detail)
+	if b.Serial != "" && b.Game != nil {
+		seq, save, _ := activeSave(data, b.Game)
+		if seq != before.Seq || crc32.ChecksumIEEE(save) != before.Checksum {
+			return errors.New("the save read back differs from the Thumby that restarted")
 		}
-		return fmt.Errorf("picotool could not read the bootloader: %w", err)
-	}
-	if err := checkDrive(); err != nil {
-		return err
-	}
-	data, err := readSized(image, FlashSize)
-	if err != nil {
-		return err
 	}
 	return saveFirmware(path, data)
+}
+
+func (c *Client) rebootInstalled(b Board) (metadata, error) {
+	if err := c.noDrive(); err != nil {
+		return metadata{}, err
+	}
+	l, err := c.session(b)
+	if err != nil {
+		return metadata{}, err
+	}
+	defer l.Close()
+	before, err := l.check()
+	if err != nil {
+		return metadata{}, err
+	}
+	if before.Seq != b.Seq || b.Game != nil && before.GameID != b.Game.ID {
+		return metadata{}, errors.New("installed game or save changed before restart")
+	}
+	if err := l.confirmBoard(b); err != nil {
+		return metadata{}, err
+	}
+	if err := l.rebootToBootloader(); err != nil {
+		return metadata{}, err
+	}
+	return before, nil
+}
+
+func (c *Client) waitReadback() (*link, error) {
+	deadline := time.Now().Add(30 * time.Second)
+	for i := 0; i < 100 && time.Now().Before(deadline); i++ {
+		c.sleep(300 * time.Millisecond)
+		ep, err := c.single()
+		if err != nil {
+			return nil, err
+		}
+		if ep == nil || ep.Stock || ep.Other || ep.USBSerial != "" && !strings.EqualFold(ep.USBSerial, "EEEEEEEEEEEEEEEE") {
+			continue
+		}
+		p, err := c.open(ep.Name)
+		if err != nil {
+			continue
+		}
+		l := connect(p)
+		if reply, err := l.ask("?"); err == nil && reply == "THGB-BACKUP1" {
+			return l, nil
+		}
+		l.Close()
+	}
+	return nil, errors.New("the Thumby backup reader did not reconnect over USB")
 }

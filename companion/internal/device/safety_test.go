@@ -102,6 +102,22 @@ func TestDestinationChanged(t *testing.T) {
 	}
 }
 
+func TestBootDriveAppearsDuringDump(t *testing.T) {
+	s := newBoard(t, false)
+	s.dump = true
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "INFO_UF2.TXT")
+	err := s.client.BackupFirmware(s.find(), filepath.Join(dir, "backup.uf2"), func(string) {
+		if err := os.WriteFile(marker, []byte("Board-ID: RPI-RP2\r\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	})
+	files, listErr := os.ReadDir(dir)
+	if err == nil || listErr != nil || len(files) != 1 || files[0].Name() != "INFO_UF2.TXT" {
+		t.Fatal("wrote backup data to a newly attached boot drive", err, listErr)
+	}
+}
+
 func TestRefuseUncertainDrive(t *testing.T) {
 	for _, fault := range []string{"missing", "invalid", "ambiguous", "oversize", "serial still active", "two drives", "prior file", "no mount"} {
 		t.Run(fault, func(t *testing.T) {

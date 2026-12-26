@@ -2,6 +2,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stddef.h>
+#include "crc32.h"
 
 enum { BTN_A = 1, BTN_B = 2, SEL = 4, START = 8, RIGHT = 16, LEFT = 32, UP = 64, DOWN = 128 };
 #ifndef THGB_ROM_BYTES
@@ -37,6 +38,5 @@ int machine_init(const uint8_t *rom, const uint8_t *save, unsigned options);
 void tick(unsigned buttons);
 void draw(void);
 bool valid_save(const uint8_t *p);
-uint32_t crc32(const void *data, size_t len);
 uint32_t save_generation(const uint8_t *page, uint32_t game);
 unsigned chord(unsigned raw, uint32_t now);

@@ -79,6 +79,31 @@ func (g *Profile) ReadROM(path string) ([]byte, error) {
 	return rom, nil
 }
 
+func IdentifyROM(path string) (*Profile, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	size := info.Size()
+	var digest string
+	for _, game := range Profiles {
+		if !info.Mode().IsRegular() || size != int64(game.Size) {
+			continue
+		}
+		if digest == "" {
+			rom, err := readSized(path, game.Size)
+			if err != nil {
+				return nil, err
+			}
+			digest = fmt.Sprintf("%x", sha256.Sum256(rom))
+		}
+		if game.Digest == digest {
+			return game, nil
+		}
+	}
+	return nil, errors.New("this ROM does not match a supported version. See Supported games for the expected SHA-256")
+}
+
 func (g *Profile) ReadSave(path string) ([]byte, error) {
 	save, err := readSized(path, SaveSize)
 	if err != nil {
@@ -148,20 +173,29 @@ func uf2(image, saves []byte) ([]byte, error) {
 	if len(image)%4096 != 0 || len(image) > FlashSize || saves != nil && (len(saves) != FlashSize-SaveOffset || len(image) > SaveOffset) || len(image)+len(saves) == 0 {
 		return nil, errors.New("invalid flash bounds")
 	}
-	n := (len(image) + len(saves)) / 256
+	return encodeUF2(uf2Region{0x10000000, image}, uf2Region{0x10000000 + SaveOffset, saves}), nil
+}
+
+type uf2Region struct {
+	base    uint32
+	payload []byte
+}
+
+func encodeUF2(regions ...uf2Region) []byte {
+	n := 0
+	for _, region := range regions {
+		n += len(region.payload) / 256
+	}
 	out := make([]byte, n*512)
 	put := binary.LittleEndian.PutUint32
 	block := 0
-	for _, region := range []struct {
-		base    uint32
-		payload []byte
-	}{{0, image}, {SaveOffset, saves}} {
+	for _, region := range regions {
 		for offset := 0; offset < len(region.payload); offset += 256 {
 			b := out[block*512:]
 			put(b, 0x0a324655)
 			put(b[4:], 0x9e5d5157)
 			put(b[8:], 0x2000)
-			put(b[12:], 0x10000000+region.base+uint32(offset))
+			put(b[12:], region.base+uint32(offset))
 			put(b[16:], 256)
 			put(b[20:], uint32(block))
 			put(b[24:], uint32(n))
@@ -171,7 +205,7 @@ func uf2(image, saves []byte) ([]byte, error) {
 			block++
 		}
 	}
-	return out, nil
+	return out
 }
 
 func (im *Image) plan(installed *Profile, current []byte) (payload, expectedSave []byte, err error) {

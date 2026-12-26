@@ -37,6 +37,8 @@ type Profile struct {
 	Size                              int
 	Sound                             bool
 	Sliders                           []Slider
+	Changes                           []string
+	RestoreDigests                    []string
 	Valid                             func([]byte) bool
 	encode                            func(map[string]int) uint32
 }
@@ -46,6 +48,20 @@ var Profiles = []*Profile{{
 	Title: "Pokémon Yellow", Language: "English", SaveName: "Pokemon Yellow.sav",
 	Digest:   "8cbaa499397e4f1a679c992ea9382a2dd7942ab398b48c19829c2d9529de47bf",
 	Firmware: "yellow", Size: 0x100000, Sound: true, Valid: validYellow,
+	RestoreDigests: []string{
+		"b2c98305ef3c7ec48ffe0cfbc9670e656dd9e65b0be92eeb9de5e19acbb327a6", // v0.1.0
+		"0731916cb72fd34b6754a234a23b940fc1f2cbacdc8836e93be5a4cadcb3a129", // v0.2.0
+		"1b16d87b06b962e494d445786e52994109af130f687fe810639a12f4e51a0a1e", // 34 px experiment
+		"68586b4bc64c33df9b60ff1a37a3dccfeff437157e20ae6bca43be5aa3deab0d", // Global grayscale experiment
+		"2738d2ac8ee847c745c324f5fc2fe95fbceec3b06a90d003dc7c421ef044dcef", // First 0.3.0 backup build
+	},
+	Changes: []string{
+		"Dialogue wraps across the full screen.",
+		"Battles switch between an attack view and a command menu with both HP bars.",
+		"Party, inventory, and Pokédex menus use layouts sized for Thumby.",
+		"Slot machines and Pikachu’s surfing minigame have custom layouts.",
+		"Overworld zoom ranges from the full Game Boy view to a 1:1 crop.",
+	},
 	Sliders: []Slider{{
 		ID: "overworldZoom", Label: "Overworld zoom", Unit: "%",
 		Min: 0, Max: 100, Step: 10, Default: 100,
@@ -133,7 +149,10 @@ func CheckFirmwareBundle(bundle fs.FS) error {
 	if err != nil {
 		return err
 	}
-	keys := make(map[string]bool, len(Profiles))
+	if _, err := readbackUF2(bundle); err != nil {
+		return err
+	}
+	keys := map[string]bool{readbackBinary: true}
 	for _, game := range Profiles {
 		if _, err := game.readFirmware(bundle); err != nil {
 			return err

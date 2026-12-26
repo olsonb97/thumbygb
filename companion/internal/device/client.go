@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/crc32"
+	"io/fs"
 	"os"
 	"time"
 )
@@ -15,9 +16,12 @@ type Client struct {
 	open   func(string) (port, error)
 	drives func() ([]volume, error)
 	sleep  func(time.Duration)
+	bundle fs.FS
 }
 
-func New() *Client { return &Client{endpoints, openPort, bootDrives, time.Sleep} }
+func New(bundle fs.FS) *Client {
+	return &Client{endpoints, openPort, bootDrives, time.Sleep, bundle}
+}
 
 func (c *Client) single() (*endpoint, error) {
 	candidates, err := c.ports()
@@ -216,12 +220,8 @@ func (c *Client) transfer(b Board, t transfer, report Progress) error {
 		if err := l.confirmBoard(b); err != nil {
 			return err
 		}
-		reply, e := l.ask("BOOT")
-		if e != nil {
-			return e
-		}
-		if reply != "BOOT" {
-			return errors.New("boot request declined. Wait for saving to finish")
+		if err := l.rebootToBootloader(); err != nil {
+			return err
 		}
 	}
 	if err != nil {
@@ -249,13 +249,24 @@ func (c *Client) transfer(b Board, t transfer, report Progress) error {
 	return nil
 }
 
+func (l *link) rebootToBootloader() error {
+	reply, err := l.ask("BOOT")
+	if err != nil {
+		return err
+	}
+	if reply != "BOOT" {
+		return errors.New("boot request declined. Wait for saving to finish")
+	}
+	return nil
+}
+
 func (c *Client) verify(id string, want metadata, save []byte, report Progress) error {
 	c.sleep(1600 * time.Millisecond)
 	deadline := time.Now().Add(25 * time.Second)
 	for i := 0; i < 60 && time.Now().Before(deadline); i++ {
 		c.sleep(350 * time.Millisecond)
 		ep, err := c.single()
-		if err != nil || ep == nil || ep.Stock {
+		if err != nil || ep == nil || ep.Stock || ep.Other {
 			continue
 		}
 		p, err := c.open(ep.Name)
@@ -264,7 +275,7 @@ func (c *Client) verify(id string, want metadata, save []byte, report Progress) 
 		}
 		l := connect(p)
 		b, err := l.identify(*ep)
-		if err != nil || b.Serial != id {
+		if err != nil || id != "" && b.Serial != id {
 			l.Close()
 			continue
 		}
@@ -277,7 +288,7 @@ func (c *Client) verify(id string, want metadata, save []byte, report Progress) 
 			return err
 		}
 		if m.Firmware != want.Firmware || m.GameID != want.GameID || m.Options != want.Options {
-			return fmt.Errorf("firmware verification failed for board %s", id)
+			return fmt.Errorf("firmware verification failed for board %s", b.Serial)
 		}
 		if m.Seq != b.Seq || m.Seq != want.Seq {
 			return errors.New("unexpected save generation after restart. Check the Thumby")

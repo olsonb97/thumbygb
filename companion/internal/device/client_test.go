@@ -2,6 +2,8 @@ package device
 
 import (
 	"bytes"
+	"context"
+	"crypto/sha256"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -10,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
 )
 
@@ -22,6 +25,9 @@ type simulator struct {
 	id, path      string
 	boot          bool
 	dump          bool
+	reader        bool
+	ramLoads      int
+	oldPort       endpoint
 	flash         []byte
 	pages, writes int
 	stockRestarts int
@@ -44,6 +50,7 @@ func newBoard(t *testing.T, stock bool) *simulator {
 		copy(s.flash[SaveOffset:], slot)
 	}
 	s.client = &Client{
+		bundle: fstest.MapFS{readbackBinary: {Data: bytes.Repeat([]byte{0x87}, 513)}},
 		ports: func() ([]endpoint, error) {
 			if s.boot {
 				return nil, nil
@@ -86,13 +93,27 @@ func (s *simulator) restart() {
 		s.t.Fatal(err)
 	}
 	u32 := binary.LittleEndian.Uint32
+	ram := u32(data[12:]) == 0x20000000
 	for i := 0; i < len(data); i += 512 {
 		block := data[i : i+512]
 		start := u32(block[12:]) - 0x10000000
 		if u32(block) != 0x0a324655 || u32(block[16:]) != 256 || u32(block[20:]) != uint32(i/512) || u32(block[24:]) != uint32(len(data)/512) {
 			s.t.Fatal("invalid UF2")
 		}
+		if ram {
+			if u32(block[12:]) != 0x20000000+uint32(i/2) || u32(block[508:]) != 0x0ab16f30 {
+				s.t.Fatal("backup UF2 targets memory outside its contiguous RAM range")
+			}
+			continue
+		}
 		copy(s.flash[start:start+256], block[32:288])
+	}
+	if ram {
+		s.boot, s.reader = false, true
+		s.ramLoads++
+		s.oldPort = s.ep
+		s.ep = endpoint{Name: "reader", USBSerial: "EEEEEEEEEEEEEEEE"}
+		return
 	}
 	s.writes++
 	s.boot = false
@@ -157,6 +178,16 @@ func (c *console) Read(b []byte) (int, error) {
 func (c *console) Write(b []byte) (int, error) {
 	s := c.s
 	cmd := string(b)
+	if s.reader {
+		switch cmd {
+		case "TGB?\n":
+			c.in.WriteString("THGB-BACKUP1\r\n")
+			return len(b), nil
+		case "TGB RUN\n":
+			s.reader, s.ep = false, s.oldPort
+			return len(b), nil
+		}
+	}
 	u32 := binary.LittleEndian.Uint32
 	id := u32(s.flash[MetaOffset+8:])
 	seq, save := s.active(id)
@@ -213,18 +244,29 @@ func (c *console) Write(b []byte) (int, error) {
 		}
 		fmt.Fprintf(&c.in, "THGB1 %s seq=%d dirty=%s%s stopped=%d%s\r\n", s.id, seq, dirty, game, stopped, dump)
 	case cmd == "TGB DUMP\n":
-		if !s.dump {
+		if !s.dump && !s.reader {
 			s.t.Fatal("backup requested without a firmware dump capability")
 		}
 		checksum := crc32.ChecksumIEEE(s.flash)
 		if s.fault == "dump checksum" {
 			checksum ^= 1
 		}
-		fmt.Fprintf(&c.in, "DUMP %d %08x\r\n", len(s.flash), checksum)
+		dump := s.flash
+		if s.reader && s.fault == "wrong reader flash" {
+			dump = bytes.Clone(s.flash)
+			dump[0] ^= 1
+			checksum = crc32.ChecksumIEEE(dump)
+		}
+		if s.reader && s.fault == "wrong reader save" {
+			dump = bytes.Clone(s.flash)
+			dump[SaveOffset+4096] ^= 1
+			checksum = crc32.ChecksumIEEE(dump)
+		}
+		fmt.Fprintf(&c.in, "DUMP %d %08x\r\n", len(dump), checksum)
 		if s.fault == "dump short" {
-			c.in.Write(s.flash[:len(s.flash)-1])
+			c.in.Write(dump[:len(dump)-1])
 		} else {
-			c.in.Write(s.flash)
+			c.in.Write(dump)
 		}
 	case cmd == "TGB CHECK\n":
 		fmt.Fprintf(&c.in, "CHECK %08x %08x %d %d %08x\r\n", crc32.ChecksumIEEE(s.flash[:GameEnd]), id, seq, u32(s.flash[MetaOffset+16:]), crc32.ChecksumIEEE(save))
@@ -291,6 +333,66 @@ func TestInstalledFirmwareBackup(t *testing.T) {
 	}
 }
 
+func TestRestoreFullFirmwareBackup(t *testing.T) {
+	s := newBoard(t, false)
+	game := *Profiles[0]
+	game.Digest = fmt.Sprintf("%x", sha256.Sum256(s.flash[ROMOffset:ROMOffset+game.Size]))
+	profiles := Profiles
+	Profiles = []*Profile{&game}
+	t.Cleanup(func() { Profiles = profiles })
+	program := bytes.Repeat([]byte{0x5a}, 1024)
+	bundle := fstest.MapFS{game.Firmware + ".bin": {Data: program}}
+	copy(s.flash[:MetaOffset], bytes.Repeat([]byte{0xff}, MetaOffset))
+	copy(s.flash, program)
+	meta := s.flash[MetaOffset:]
+	copy(meta, "THGB1001")
+	binary.LittleEndian.PutUint32(meta[12:], uint32(game.Size))
+	binary.LittleEndian.PutUint32(meta[20:], crc32.ChecksumIEEE(meta[:20]))
+	original := bytes.Clone(s.flash)
+	path := filepath.Join(t.TempDir(), "restore.uf2")
+	if err := saveFirmware(path, original); err != nil {
+		t.Fatal(err)
+	}
+	backup, err := ReadFirmwareBackup(context.Background(), path, bundle)
+	if err != nil || backup.Firmware != "ThumbyGB · "+game.Title {
+		t.Fatal(err)
+	}
+	s.flash[0] ^= 1
+	if err := s.client.RestoreFirmware(s.find(), backup, ignore); err != nil {
+		t.Fatal(err)
+	}
+	if s.writes != 1 || s.boot || !bytes.Equal(s.flash, original) {
+		t.Fatal("restore did not write the complete original flash")
+	}
+	for _, fault := range []string{"firmware", "readback", "rollback", "wrong board"} {
+		s := newBoard(t, false)
+		s.fault = fault
+		if err := s.client.RestoreFirmware(s.find(), backup, ignore); err == nil || s.writes != 1 {
+			t.Fatal("restore did not detect a failed restart verification", fault, err)
+		}
+	}
+	s.boot = true
+	if err := s.client.RestoreFirmware(s.find(), backup, ignore); err != nil || s.writes != 2 {
+		t.Fatal("manual bootloader restore failed", err)
+	}
+	corrupt := bytes.Clone(backup.uf2)
+	binary.LittleEndian.PutUint32(corrupt[512+12:], 0x20000000)
+	if err := os.WriteFile(path, corrupt, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadFirmwareBackup(context.Background(), path, bundle); err == nil {
+		t.Fatal("backup accepted a block outside the flash range")
+	}
+	copy(corrupt, backup.uf2)
+	corrupt[32] ^= 1
+	if err := os.WriteFile(path, corrupt, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadFirmwareBackup(context.Background(), path, bundle); err == nil {
+		t.Fatal("backup accepted modified firmware despite valid metadata")
+	}
+}
+
 func TestUnrecognizedAndBootloaderDiscovery(t *testing.T) {
 	s := newBoard(t, false)
 	s.fault = "timeout"
@@ -304,6 +406,29 @@ func TestUnrecognizedAndBootloaderDiscovery(t *testing.T) {
 	err := s.client.BackupFirmware(s.find(), s.path, ignore)
 	if err == nil || !strings.Contains(err.Error(), "save the backup to your computer") || s.writes != 0 {
 		t.Fatal("backup must never be written to the boot drive", err)
+	}
+}
+
+func TestLegacyBackupUsesOnlyRAM(t *testing.T) {
+	for _, fault := range []string{"", "dump checksum", "wrong reader flash", "wrong reader save", "busy"} {
+		t.Run(fault, func(t *testing.T) {
+			s := newBoard(t, false)
+			s.fault = fault
+			before := bytes.Clone(s.flash)
+			path := filepath.Join(t.TempDir(), "firmware.uf2")
+			err := s.client.BackupFirmware(s.find(), path, ignore)
+			if fault == "" {
+				want, uf2Err := uf2(before, nil)
+				if err != nil || uf2Err != nil || !bytes.Equal(want, mustRead(t, path)) {
+					t.Fatal("full flash backup differs", err, uf2Err)
+				}
+			} else if _, statErr := os.Stat(path); err == nil || !errors.Is(statErr, os.ErrNotExist) {
+				t.Fatal("unsafe backup was published", err, statErr)
+			}
+			if s.boot || s.reader || s.writes != 0 || !bytes.Equal(before, s.flash) || s.ramLoads > 1 || (s.ramLoads == 0) != (fault == "busy") {
+				t.Fatal("backup did not return to the original firmware with flash untouched")
+			}
+		})
 	}
 }
 

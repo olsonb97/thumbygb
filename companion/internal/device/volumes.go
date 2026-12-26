@@ -92,7 +92,7 @@ func (c *Client) noDrive() error {
 // Keep the error for diagnostics if readback also fails.
 type flushError struct{ error }
 
-func (c *Client) writeUF2(payload []byte, report Progress) error {
+func (c *Client) waitBootDrive() (volume, error) {
 	var found []volume
 	var err error
 	for i := 0; i < 80; i++ {
@@ -103,14 +103,26 @@ func (c *Client) writeUF2(payload []byte, report Progress) error {
 		}
 	}
 	if err != nil {
-		return err
+		return volume{}, err
 	}
 	if len(found) != 1 {
-		return errors.New("expected one RPI-RP2 drive. Check that USB storage mounted and retry")
+		return volume{}, errors.New("expected one RPI-RP2 drive. Check that USB storage mounted and retry")
 	}
+	return found[0], nil
+}
+
+func (c *Client) writeUF2(payload []byte, report Progress) error {
+	drive, err := c.waitBootDrive()
+	if err != nil {
+		return err
+	}
+	return c.writeBootUF2(drive, payload, func() { report("Writing to Thumby. Keep USB connected…") })
+}
+
+func (c *Client) writeBootUF2(drive volume, payload []byte, beforeWrite func()) error {
 	// Hold this mount across the stability check and the write. A path
 	// lookup after unmount could otherwise create a UF2 on the host disk.
-	root, err := os.OpenRoot(found[0].Root)
+	root, err := os.OpenRoot(drive.Root)
 	if err != nil {
 		return err
 	}
@@ -120,7 +132,7 @@ func (c *Client) writeUF2(payload []byte, report Progress) error {
 	if err != nil {
 		return err
 	}
-	if len(again) != 1 || again[0] != found[0] {
+	if len(again) != 1 || again[0] != drive {
 		return errors.New("boot drive changed. No data written")
 	}
 	ports, err := c.ports()
@@ -137,7 +149,7 @@ func (c *Client) writeUF2(payload []byte, report Progress) error {
 	if !match {
 		return errors.New("boot drive identifier changed. No data written")
 	}
-	report("Writing to Thumby. Keep USB connected…")
+	beforeWrite()
 	f, err := root.OpenFile("THUMBY.UF2", os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0600)
 	if err != nil {
 		return err

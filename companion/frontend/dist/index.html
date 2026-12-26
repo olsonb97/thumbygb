@@ -16,43 +16,35 @@
 <main>
   <section class="panel install" aria-labelledby="install-heading">
     <h2 id="install-heading">Flash a game</h2>
-    <div class="game">
-      <label for="game">Game</label>
-      <select id="game" disabled><option value="">Choose a game&hellip;</option></select>
-      <div class="file-picker">
-        <div class="file-detail">
-          <span class="field-label">Game file</span>
+    <div class="install-settings">
+      <section class="settings" aria-labelledby="file-heading">
+        <h3 id="file-heading">Game file</h3>
+        <div class="file-picker">
           <span id="file" aria-live="polite">No file selected</span>
+          <button id="browse" aria-describedby="file file-problem" disabled>Choose file</button>
         </div>
-        <button id="browse" aria-describedby="file file-problem" disabled>Choose file&hellip;</button>
-      </div>
-      <p id="file-problem" class="status error" aria-live="polite"></p>
+        <p id="file-problem" class="status error" aria-live="polite"></p>
+      </section>
+
+      <section id="profile-settings" class="settings" aria-labelledby="profile-heading" hidden>
+        <h3 id="profile-heading">Profile settings</h3>
+        <div id="profile-fields"></div>
+      </section>
+
+      <section class="settings" aria-labelledby="firmware-heading">
+        <h3 id="firmware-heading">Firmware settings</h3>
+        <div class="firmware-fields">
+          <label class="sound"><input type="checkbox" id="sound">Enable sound</label>
+          <div class="grayscale">
+            <label for="grayscale">Grayscale effect</label>
+            <select id="grayscale" title="Temporal grayscale may flicker on some Thumby screens.">
+              <option value="dithered">Dithered</option>
+              <option value="temporal">Temporal</option>
+            </select>
+          </div>
+        </div>
+      </section>
     </div>
-
-    <section id="profile-settings" class="settings" aria-labelledby="profile-heading">
-      <h3 id="profile-heading">Profile settings</h3>
-      <div id="profile-fields"></div>
-    </section>
-
-    <section class="settings" aria-labelledby="firmware-heading">
-      <h3 id="firmware-heading">Firmware settings</h3>
-      <div class="firmware-fields">
-        <label class="sound"><input type="checkbox" id="sound" disabled>Enable sound</label>
-        <div class="grayscale">
-          <label for="grayscale">Grayscale effect</label>
-          <select id="grayscale" title="Temporal grayscale may flicker on some Thumby screens.">
-            <option value="dithered">Dithered</option>
-            <option value="temporal">Temporal</option>
-          </select>
-        </div>
-      </div>
-    </section>
-
-    <dl class="controls" aria-label="Game controls">
-      <div><dt>Start</dt><dd>Tap A + B</dd></div>
-      <div><dt>Select</dt><dd>Hold A + B</dd></div>
-      <div><dt>Save</dt><dd>In-game menu</dd></div>
-    </dl>
     <section class="flash-actions" aria-label="Flash">
       <p id="status" class="status" role="status"></p>
       <button id="flash" disabled>Flash to Thumby</button>
@@ -60,16 +52,22 @@
   </section>
 
   <aside class="panel device-panel" aria-labelledby="device-heading">
-    <h2 id="device-heading">Your Thumby</h2>
+    <div class="device-heading">
+      <h2 id="device-heading">Your Thumby</h2>
+      <span id="connection" role="status" data-online="false">Offline</span>
+    </div>
     <div class="device-identity" role="status">
       <p id="device">Finding device&hellip;</p>
       <p id="device-detail"></p>
     </div>
     <section class="firmware-tools" aria-labelledby="firmware-backup-heading">
       <h3 id="firmware-backup-heading">Firmware</h3>
-      <button id="backup-firmware" title="Save the firmware, files and saves in a restorable UF2." disabled>Back up firmware</button>
+      <div class="firmware-actions">
+        <button id="backup-firmware" title="Copy the entire device to a UF2 file. Restore requires recognized firmware." disabled>Back up firmware</button>
+        <button id="restore-firmware" title="Replace the firmware, files and saves with a UF2 backup." disabled>Restore firmware</button>
+      </div>
     </section>
-    <p id="backup-status" class="status" role="status"></p>
+    <p id="firmware-status" class="status" role="status"></p>
     <section class="saves" aria-labelledby="save-heading">
       <h3 id="save-heading">Save file</h3>
       <p id="save-state"></p>
@@ -78,6 +76,10 @@
         <button id="upload" title="Send a save file to your Thumby" disabled>Upload</button>
       </div>
       <p id="save-status" class="status" role="status"></p>
+    </section>
+    <section class="supported" aria-labelledby="supported-heading">
+      <h3 id="supported-heading">Supported games</h3>
+      <div id="supported-games"></div>
     </section>
   </aside>
 </main>

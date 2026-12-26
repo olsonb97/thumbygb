@@ -56,7 +56,7 @@ func main() {
 	}
 	app := newApp()
 	err = wails.Run(&options.App{
-		Title: title(), Width: 716, Height: 650, MinWidth: 575, MinHeight: 540,
+		Title: title(), Width: 1024, Height: 768, DisableResize: true,
 		BackgroundColour:   options.NewRGB(240, 244, 246),
 		AssetServer:        &assetserver.Options{Assets: assets},
 		OnStartup:          app.startup,

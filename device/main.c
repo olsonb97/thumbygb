@@ -10,6 +10,7 @@
 
 #include "profile_hooks.h"
 #include "playback.h"
+#include "flash_dump.h"
 #define CART ((const uint8_t *)(XIP_BASE + 0x80000))
 #define META ((const uint32_t *)(XIP_BASE + 0x70000))
 #define SLOT(i) (0x1e0000u + (i) * 0x10000u)
@@ -58,7 +59,7 @@ static bool store_save(void) {
     h[4] = crc32(h, 16);
     playback_silence();
     card("SAVING", "KEEP POWER ON");
-    display_show(g.lcd, NULL);
+    display_card(g.lcd);
     multicore_lockout_start_blocking();
     uint32_t irq = save_and_disable_interrupts();
     flash_range_erase(SLOT(n), 4096 + SAVE_SIZE);
@@ -129,11 +130,8 @@ static void usb(void) {
                 puts("BUSY");
                 continue;
             }
-            const char *flash = (const char *)XIP_BASE;
-            unsigned size = 0x200000;
-            printf("DUMP %u %08x\n", size, (unsigned)crc32(flash, size));
-            for (unsigned off = 0; off < size && stdio_usb_connected(); off += 4096)
-                stdio_put_string(flash + off, 4096, false, false);
+            playback_silence();
+            stream_flash();
         } else if (!strcmp(cmd, "TGB BOOT")) {
             if (g.dirty) {
                 puts("BUSY");

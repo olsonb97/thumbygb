@@ -56,7 +56,7 @@ func (l *link) identifyStock(usbSerial string, sleep func(time.Duration)) (strin
 		}
 	}
 	// MicroPython can optimize assertions away. Check explicitly instead.
-	id, err := l.raw("import machine,os,ubinascii,uctypes,gc\ngc.collect()\nprint(ubinascii.hexlify(machine.unique_id()).decode() if 'thumby.cfg' in os.listdir() else 'unknown')")
+	id, err := l.raw("import machine,os,ubinascii,uctypes,gc\ngc.collect()\nprint(ubinascii.hexlify(machine.unique_id()).decode() if 'thumby.cfg' in os.listdir('/') else 'unknown')")
 	if err != nil {
 		return "", err
 	}

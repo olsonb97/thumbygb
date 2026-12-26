@@ -22,9 +22,9 @@ Dialogue can use the full screen so the text stays readable. The profile returns
 
 ## Desktop companion
 
-The Windows, macOS and Linux app installs one game at a time, transfers saves, and lets you set zoom and sound. After installation, the game runs entirely on your Thumby.
+The Windows, macOS and Linux app identifies your game, lets you adjust its settings, and installs it on your Thumby. You can also transfer saves and back up or restore firmware.
 
-![ThumbyGB Companion with game selection, save transfers, sound, overworld zoom, and controls](docs/screens/companion.png)
+![ThumbyGB Companion with overworld zoom, sound, grayscale, firmware backups and save transfers](docs/screens/companion.png)
 
 **Overworld zoom** changes how much of the map you see in games that support it. At **100% (integer)**, each Game Boy pixel maps to one Thumby pixel. Zoom out in 10% steps to **0% (original)** for the full scene. Menus and dialogue stay the same size.
 
@@ -54,7 +54,7 @@ Choose the ZIP for your platform from [GitHub Releases](https://github.com/olson
 
 1. Extract the ZIP and open the versioned ThumbyGB app. On Linux, mark the extracted binary executable if your archive manager dropped its permissions.
 2. Plug in your Thumby and turn it on. Close any serial monitor and disconnect other RP2040 boards.
-3. Pick a game and select your ROM. Use **Choose file…** to change the selection.
+3. Click **Choose file** to select your ROM. The companion identifies its profile automatically. Expand a row under **Supported games** to see the expected SHA-256.
 4. Choose your **Firmware settings** and any **Profile settings**, then click **Flash to Thumby**. Leave USB connected until the app verifies the restarted device.
 
 Yellow’s overworld zoom defaults to 100%. Sound is off by default, and grayscale defaults to dithered. Temporal grayscale is experimental and can show flicker or bands depending on the OLED. Reflashing the same game to change these settings preserves your last in-game save.
@@ -77,11 +77,15 @@ If the device has stopped but still reports a committed save, **Download** can r
 
 ## Firmware backups
 
-**Back up firmware** saves the entire flash as a verified `.uf2`, including any game, files, and saved progress. Back up stock or current ThumbyGB firmware over USB in normal mode. A stock backup restarts the device.
+**Back up firmware** copies all 2 MiB of flash into a 4 MiB `.uf2` file, including any game, files, and saved progress. The companion asks before restarting a Thumby that needs a reboot for backup. Older ThumbyGB builds use a temporary reader in RAM, then return to the installed firmware.
 
-For older ThumbyGB builds or unknown firmware, start the Thumby in RP2040 bootloader mode and wait for the `RPI-RP2` drive. The companion uses [Raspberry Pi picotool](https://github.com/raspberrypi/picotool#readme), which must be on your `PATH` with access to the bootloader USB interface. On Windows this may require a WinUSB driver for `RP2 Boot (Interface 1)`.
+For unknown firmware, start the Thumby in RP2040 bootloader mode. Once the `RPI-RP2` drive appears, the companion can back it up. The companion only restores recognized stock and ThumbyGB firmware.
 
-To restore a backup, start in bootloader mode and copy the `.uf2` to `RPI-RP2`. Hold **Left + B** while powering on a Thumby running ThumbyGB. For stock firmware, see the [Thumby recovery instructions](https://thumby.us/FAQ/). Restore replaces the entire flash. Download your current save first if you want to keep it.
+Click **Restore firmware**, accept the overwrite warning, and select a backup `.uf2`. Confirm again once the companion identifies the firmware. Known builds can be checked offline. For newer stock firmware, the companion checks TinyCircuits' published MicroPython firmware over the internet without uploading the backup.
+
+After a restore, the companion verifies ThumbyGB and the active save. For stock firmware, it checks that the device reconnects. Check your files on the Thumby.
+
+The companion can reboot stock firmware and ThumbyGB automatically. For an unresponsive device or unknown firmware, use the [Thumby recovery instructions](https://thumby.us/FAQ/) to start in bootloader mode first. Restore replaces the entire flash. Download your current save first if you want to keep it.
 
 ## Limitations
 
