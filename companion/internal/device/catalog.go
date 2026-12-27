@@ -98,6 +98,7 @@ func loadCatalog(files fs.FS) ([]*Profile, error) {
 			g.encode = func(values map[string]int) uint32 {
 				return uint32(10-values["overworldZoom"]/10) << 8
 			}
+			g.validProfileBits = func(bits uint32) bool { return bits <= 10<<8 }
 		default:
 			return nil, fmt.Errorf("%s: unknown settings %q", name, e.Settings)
 		}

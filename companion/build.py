@@ -11,7 +11,7 @@ import subprocess
 import tempfile
 import zipfile
 
-from firmware import BASE, FIRMWARE_DIR, build_firmware
+from firmware import BASE, FIRMWARE_DIR, build_firmware, read_firmware
 from prepare import prepare
 
 os.chdir(BASE)
@@ -85,7 +85,8 @@ def build(target, firmware_dir=None, expected_sha256=None):
         for key in ("CGO_CFLAGS", "CGO_LDFLAGS"):
             env[key] = (env.get(key, "") + " -mmacosx-version-min=" + MACOS_MIN).strip()
     subprocess.run(args, env=env, check=True)
-    if any((Path("firmware") / name).read_bytes() != data for name, data in binaries.items()):
+    if read_firmware(firmware_dir, expected_sha256) != binaries or any(
+            (Path("firmware") / name).read_bytes() != data for name, data in binaries.items()):
         raise SystemExit("Firmware changed during compilation")
     folder = Path("build/bin")
     built = folder / executable
@@ -107,11 +108,14 @@ def build(target, firmware_dir=None, expected_sha256=None):
             for arch in ("arm64", "x86_64"):
                 binary = Path(temp) / arch
                 subprocess.run(["lipo", built, "-thin", arch, "-output", binary], check=True)
-                if any(data not in binary.read_bytes() for data in binaries.values()):
+                content = binary.read_bytes()
+                if any(data not in content for data in binaries.values()):
                     raise SystemExit(f"Missing profile firmware in {arch}")
                 print(f"Verified firmware in {arch}")
-    elif any(data not in built.read_bytes() for data in binaries.values()):
-        raise SystemExit("Built companion does not contain the firmware built from this checkout")
+    else:
+        content = built.read_bytes()
+        if any(data not in content for data in binaries.values()):
+            raise SystemExit("Built companion does not contain the firmware built from this checkout")
     out = Path("../build/packages").resolve()
     out.mkdir(parents=True, exist_ok=True)
     dest = out / f"{STEM}-{TARGETS[target]}.zip"

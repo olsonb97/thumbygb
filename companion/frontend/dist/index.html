@@ -51,37 +51,40 @@
     </section>
   </section>
 
-  <aside class="panel device-panel" aria-labelledby="device-heading">
-    <div class="device-heading">
-      <h2 id="device-heading">Your Thumby</h2>
-      <span id="connection" role="status" data-online="false">Offline</span>
-    </div>
-    <div class="device-identity" role="status">
-      <p id="device">Finding device&hellip;</p>
-      <p id="device-detail"></p>
-    </div>
-    <section class="firmware-tools" aria-labelledby="firmware-backup-heading">
-      <h3 id="firmware-backup-heading">Firmware</h3>
-      <div class="firmware-actions">
-        <button id="backup-firmware" title="Copy the entire device to a UF2 file. Restore requires recognized firmware." disabled>Back up firmware</button>
-        <button id="restore-firmware" title="Replace the firmware, files and saves with a UF2 backup." disabled>Restore firmware</button>
+  <div class="sidebar">
+    <aside class="panel device-panel" aria-labelledby="device-heading">
+      <div class="device-heading">
+        <h2 id="device-heading">Your Thumby</h2>
+        <span id="connection" role="status" data-online="false">Offline</span>
       </div>
-    </section>
-    <p id="firmware-status" class="status" role="status"></p>
-    <section class="saves" aria-labelledby="save-heading">
-      <h3 id="save-heading">Save file</h3>
-      <p id="save-state"></p>
-      <div class="save-actions">
-        <button id="download" title="Save your Thumby progress to this computer" disabled>Download</button>
-        <button id="upload" title="Send a save file to your Thumby" disabled>Upload</button>
+      <div class="device-identity" role="status">
+        <p id="device">Finding device&hellip;</p>
+        <p id="device-detail"></p>
       </div>
-      <p id="save-status" class="status" role="status"></p>
-    </section>
-    <section class="supported" aria-labelledby="supported-heading">
-      <h3 id="supported-heading">Supported games</h3>
+      <section class="firmware-tools" aria-labelledby="firmware-backup-heading">
+        <h3 id="firmware-backup-heading">Firmware</h3>
+        <div class="firmware-actions">
+          <button id="backup-firmware" title="Copy the entire device to a UF2 file. Restore requires recognized firmware." disabled>Back up firmware</button>
+          <button id="restore-firmware" title="Replace the firmware, files and saves with a UF2 backup." disabled>Restore firmware</button>
+        </div>
+      </section>
+      <p id="firmware-status" class="status" role="status"></p>
+      <section class="saves" aria-labelledby="save-heading">
+        <h3 id="save-heading">Save file</h3>
+        <p id="save-state"></p>
+        <div class="save-actions">
+          <button id="download" title="Save your Thumby progress to this computer" disabled>Download</button>
+          <button id="upload" title="Send a save file to your Thumby" disabled>Upload</button>
+        </div>
+        <p id="save-status" class="status" role="status"></p>
+      </section>
+    </aside>
+
+    <section class="panel supported" aria-labelledby="supported-heading">
+      <h2 id="supported-heading">Supported games</h2>
       <div id="supported-games"></div>
     </section>
-  </aside>
+  </div>
 </main>
 </body>
 </html>

@@ -24,7 +24,9 @@ func linuxVolumes(r io.Reader) ([]volume, error) {
 	scanner.Buffer(nil, 1024*1024)
 	for scanner.Scan() {
 		left, right, ok := strings.Cut(scanner.Text(), " - ")
-		fields, fs := strings.Fields(left), strings.Fields(right)
+		// mountinfo separates fields with ASCII spaces. Unicode spaces
+		// are literal path bytes, so strings.Fields can truncate the mount.
+		fields, fs := strings.Split(left, " "), strings.Split(right, " ")
 		if !ok || len(fields) < 6 || len(fs) < 2 || fields[3] != "/" || (fs[0] != "vfat" && fs[0] != "msdos") || !strings.HasPrefix(fs[1], "/dev/") {
 			continue
 		}

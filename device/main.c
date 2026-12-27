@@ -12,14 +12,12 @@
 #include "profile_hooks.h"
 #include "playback.h"
 #include "flash_dump.h"
+#include "save_journal.h"
 #define CART ((const uint8_t *)(XIP_BASE + 0x80000))
 #define META ((const uint32_t *)(XIP_BASE + 0x70000))
-#define SLOT(i) (0x1e0000u + (i) * 0x10000u)
-#define PAGE(i) ((const uint8_t *)(XIP_BASE + SLOT(i)))
 static const int pins[] = {27, 24, -1, -1, 5, 3, 4, 6};
-static unsigned seq;
+static struct SaveJournal journal;
 static bool halted;
-static int8_t active = -1;
 static char serial[17];
 
 bi_decl(bi_program_description("THGB-ROM:" PROFILE_ROM_SHA256));
@@ -52,45 +50,12 @@ static void hardware(void) {
     pico_get_unique_board_id_string(serial, sizeof serial);
 }
 
-static unsigned generation(int i) {
-    return save_generation(PAGE(i), PROFILE_ROM_CRC);
-}
-
-static bool slot_erased(int i) {
-    const uint8_t *page = PAGE(i);
-    for (unsigned n = 0; n < 4096 + SAVE_SIZE; n++)
-        if (page[n] != 0xff)
-            return false;
-    return true;
-}
-
 static bool store_save(void) {
-    if (seq == UINT32_MAX)
-        return false; // Generation zero means no committed save.
-    unsigned n = active == 0 ? 1 : 0;
-    uint32_t h[64] = {0x31564754, PROFILE_ROM_CRC, seq + 1, crc32(g.save, SAVE_SIZE)};
-    h[4] = crc32(h, 16);
     playback_silence();
     card("SAVING", "KEEP POWER ON");
     display_card(g.lcd);
-    multicore_lockout_start_blocking();
-    uint32_t irq = save_and_disable_interrupts();
-    flash_range_erase(SLOT(n), 4096 + SAVE_SIZE);
-    flash_range_program(SLOT(n) + 4096, g.save, SAVE_SIZE);
-    restore_interrupts(irq);
-    if (crc32(PAGE(n) + 4096, SAVE_SIZE) != h[3]) {
-        multicore_lockout_end_blocking();
+    if (!journal_commit(&journal, g.save))
         return false;
-    }
-    irq = save_and_disable_interrupts();
-    // Commit the header only after verifying the payload.
-    flash_range_program(SLOT(n), (const uint8_t *)h, sizeof h);
-    restore_interrupts(irq);
-    multicore_lockout_end_blocking();
-    if (generation(n) != seq + 1)
-        return false;
-    seq++;
-    active = n;
     g.dirty = 0;
     return true;
 }
@@ -119,20 +84,20 @@ static void usb(void) {
         // A stopped emulator cannot finish a pending save. Its committed flash is stable.
         bool saving = !halted && (g.dirty || profile_save_writing());
         if (!strcmp(cmd, "TGB?")) {
-            printf("THGB1 %s seq=%u dirty=%u game=%08x stopped=%u dump=1 guard=1\n", serial, seq, (unsigned)saving,
-                   (unsigned)PROFILE_ROM_CRC, (unsigned)halted);
+            printf("THGB1 %s seq=%u dirty=%u game=%08x stopped=%u dump=1 guard=1\n", serial, journal.seq,
+                   (unsigned)saving, (unsigned)PROFILE_ROM_CRC, (unsigned)halted);
         } else if (!strcmp(cmd, "TGB CHECK")) {
             playback_silence();
             printf("CHECK %08x %08x %u %u %08x\n", (unsigned)crc32((const void *)XIP_BASE, 0x180000),
-                   (unsigned)PROFILE_ROM_CRC, seq, META[4],
-                   active < 0 ? 0u : (unsigned)crc32(PAGE(active) + 4096, SAVE_SIZE));
+                   (unsigned)PROFILE_ROM_CRC, journal.seq, META[4],
+                   journal.active < 0 ? 0u : (unsigned)crc32(PAGE(journal.active) + 4096, SAVE_SIZE));
         } else if (!strncmp(cmd, "TGB READ ", 9)) {
             unsigned i;
-            if (active < 0 || sscanf(cmd + 9, "%u", &i) != 1 || i >= 128) {
+            if (journal.active < 0 || sscanf(cmd + 9, "%u", &i) != 1 || i >= 128) {
                 puts("NONE");
                 continue;
             }
-            const uint8_t *p = PAGE(active) + 4096 + 256 * i;
+            const uint8_t *p = PAGE(journal.active) + 4096 + 256 * i;
             char line[513];
             const char *hex = "0123456789abcdef";
             for (int j = 0; j < 256; j++) {
@@ -150,7 +115,7 @@ static void usb(void) {
             stream_flash();
         } else if (!strcmp(cmd, "TGB BOOT") || !strncmp(cmd, "TGB BOOT ", 9)) {
             char expected[24];
-            snprintf(expected, sizeof expected, "TGB BOOT %u", seq);
+            snprintf(expected, sizeof expected, "TGB BOOT %u", journal.seq);
             if (saving || (cmd[8] && strcmp(cmd, expected))) {
                 puts("BUSY");
                 continue;
@@ -174,17 +139,12 @@ int main(void) {
         META[5] != crc32(META, 20) || crc32(CART, ROM_SIZE) != PROFILE_ROM_CRC)
         fail("CHECK ROM");
     unsigned opts = META[4];
-    unsigned a = generation(0), b = generation(1);
-    if (a || b) {
-        active = b > a ? 1 : 0;
-        seq = active ? b : a;
-    }
-    if (!halted && active < 0 && (!slot_erased(0) || !slot_erased(1)))
+    if (!journal_open(&journal) && !halted)
         fail("SAVE RECOVERY");
     if (!halted) {
         playback_start(opts);
     }
-    const uint8_t *save = active >= 0 ? PAGE(active) + 4096 : NULL;
+    const uint8_t *save = journal.active >= 0 ? PAGE(journal.active) + 4096 : NULL;
     if (!halted && machine_init(CART, save, opts))
         fail("UNSUPPORTED ROM");
     uint32_t deadline = time_us_32();

@@ -32,12 +32,11 @@ func ReadFirmwareBackup(ctx context.Context, path string, bundle fs.FS) (*Firmwa
 	if err != nil {
 		return nil, err
 	}
-	// Legacy backups have no digest. If either copy is present both must
-	// agree with every flash byte, including stock files and both saves.
+	// Legacy ThumbyGB backups left both tag areas entirely zeroed.
 	first, last := backupTags(data)
-	if bytes.HasPrefix(first, []byte(backupMarker)) || bytes.HasPrefix(last, []byte(backupMarker)) {
+	if bytes.Count(first, []byte{0}) != len(first) || bytes.Count(last, []byte{0}) != len(last) {
 		digest := sha256.Sum256(flash)
-		if !bytes.Equal(first, last) || !bytes.Equal(first[len(backupMarker):], digest[:]) {
+		if !bytes.HasPrefix(first, []byte(backupMarker)) || !bytes.Equal(first, last) || !bytes.Equal(first[len(backupMarker):], digest[:]) {
 			return nil, errors.New("firmware backup checksum mismatch. Choose an intact backup")
 		}
 	}
@@ -102,20 +101,24 @@ func matchThumbyGB(flash []byte, bundle fs.FS) (*Profile, error) {
 	}
 	program := bytes.Repeat([]byte{0xff}, MetaOffset)
 	copy(program, firmware)
-	verified := bytes.Equal(flash[:MetaOffset], program)
-	if !verified {
-		digest := fmt.Sprintf("%x", sha256.Sum256(flash[:MetaOffset]))
-		for _, known := range game.RestoreDigests {
-			if digest == known {
-				verified = true
-				break
-			}
+	saved := flash[:MetaOffset]
+	if bytes.Contains(saved, []byte(romTag)) && !game.matchesTag(saved) {
+		return nil, errors.New("the backup firmware targets a different cartridge")
+	}
+	if bytes.Equal(saved, program) {
+		if !game.validOptions(read(meta[16:])) {
+			return nil, errors.New("the backup contains invalid settings for this game")
+		}
+		return game, nil
+	}
+	// Earlier releases may predate ROM tags or support different options.
+	digest := fmt.Sprintf("%x", sha256.Sum256(saved))
+	for _, known := range game.RestoreDigests {
+		if digest == known {
+			return game, nil
 		}
 	}
-	if !verified {
-		return nil, errors.New("the firmware does not match a known ThumbyGB build")
-	}
-	return game, nil
+	return nil, errors.New("the firmware does not match a known ThumbyGB build")
 }
 
 // Match the firmware's choice of the newest intact save, including a

@@ -56,6 +56,21 @@ def catalog_digest(games):
     return hashlib.sha256(canonical.encode("ascii")).hexdigest()
 
 
+def source_digest(games):
+    # A renderer or core fix can leave the cartridge catalog unchanged.
+    folders = {"core", "device", "vendor"} | {"profiles/" + g["renderer"] for g in games.values()}
+    files = [ROOT / "CMakeLists.txt"]
+    for folder in sorted(folders):
+        files.extend(sorted((p for p in (ROOT / folder).rglob("*")
+                             if p.suffix.lower() in {".c", ".h", ".inc", ".s"} and p.is_file()),
+                            key=lambda p: p.as_posix()))
+    digest = hashlib.sha256()
+    for path in files:
+        digest.update(path.relative_to(ROOT).as_posix().encode("utf-8") + b"\0")
+        digest.update(hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).digest())
+    return digest.hexdigest()
+
+
 def read_firmware(folder, expected_sha256=None):
     manifest = (folder / MANIFEST).read_bytes()
     if expected_sha256 and hashlib.sha256(manifest).hexdigest() != expected_sha256.lower():
@@ -64,6 +79,8 @@ def read_firmware(folder, expected_sha256=None):
     games = profiles()
     if not isinstance(hashes, dict) or hashes.pop("catalog", None) != catalog_digest(games):
         raise SystemExit("Firmware catalog changed. Rebuild the firmware bundle.")
+    if hashes.pop("source", None) != source_digest(games):
+        raise SystemExit("Firmware source changed. Rebuild the firmware bundle.")
     names = [name + ".bin" for name in games] + [READBACK_READER]
     if set(hashes) != set(names) or {file.name for file in folder.iterdir()} != set(names) | {MANIFEST}:
         raise SystemExit("Firmware bundle does not match the configured profiles")
@@ -78,7 +95,7 @@ def read_firmware(folder, expected_sha256=None):
                 raise SystemExit("Invalid RAM backup reader")
         else:
             tag = b"THGB-ROM:" + games[Path(name).stem]["sha256"].encode("ascii") + b"\0"
-            if tag not in data:
+            if data.count(b"THGB-ROM:") != 1 or tag not in data or b"THGB-BACKUP1\0" in data:
                 raise SystemExit(f"Wrong cartridge firmware in {name}")
         binaries[name] = data
     return binaries
@@ -120,10 +137,12 @@ def prepare_output(folder, names):
 
 
 def build_firmware(folder=FIRMWARE_DIR):
+    if folder.resolve() == BASE / "firmware":
+        raise SystemExit("Use prepare.py to install a bundle into the companion.")
     if not os.environ.get("PICO_SDK_PATH"):
         raise SystemExit("Set PICO_SDK_PATH to the Pico SDK checkout before building.")
     games = profiles()
-    hashes = {"catalog": catalog_digest(games)}
+    hashes = {"catalog": catalog_digest(games), "source": source_digest(games)}
     files = {}
     for profile in games:
         build_dir = ROOT / "build" / "firmware" / profile

@@ -3,8 +3,10 @@ package device
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"hash/crc32"
 	"os"
 	"path/filepath"
 	"strings"
@@ -72,9 +74,53 @@ func TestBundleRejectsWrongCartridge(t *testing.T) {
 		t.Fatal("accepted game firmware as a RAM reader")
 	}
 	files[readbackBinary] = reader
+	for _, other := range []*fstest.MapFile{reader, fake(strings.Repeat("0", 64))} {
+		files["yellow.bin"] = &fstest.MapFile{Data: append(other.Data, fake(yellowFixture.Digest).Data...)}
+		if err := CheckFirmwareBundle(files); err == nil {
+			t.Fatal("accepted two programs in one firmware file")
+		}
+	}
 	files["yellow.bin"] = fake(strings.Repeat("0", 64))
 	if err := CheckFirmwareBundle(files); err == nil {
 		t.Fatal("accepted firmware for the wrong cartridge")
+	}
+}
+
+func TestPackedOptionsBelongToCartridge(t *testing.T) {
+	im := secondGame(t)
+	bundle := fstest.MapFS{"second.bin": {Data: bytes.TrimRight(im.Data[:MetaOffset], "\xff")}}
+	for _, opts := range []uint32{0, 3, 5, 0x301, 0xffffffff} {
+		im.Options = opts
+		meta := im.Data[MetaOffset:]
+		binary.LittleEndian.PutUint32(meta[16:], opts)
+		binary.LittleEndian.PutUint32(meta[20:], crc32.ChecksumIEEE(meta[:20]))
+		if im.validMetadata() {
+			t.Errorf("accepted unsupported settings %#x for flash", opts)
+		}
+		if _, err := matchThumbyGB(im.Data, bundle); err == nil {
+			t.Errorf("accepted unsupported settings %#x for restore", opts)
+		}
+	}
+	if !yellowFixture.validOptions(0xa0d) || yellowFixture.validOptions(0xb01) {
+		t.Fatal("bad overworld zoom boundary")
+	}
+}
+
+func TestHistoricalFirmwareIdentity(t *testing.T) {
+	im := secondGame(t)
+	program := im.Data[:MetaOffset]
+	bundle := fstest.MapFS{"second.bin": {Data: bytes.Clone(bytes.TrimRight(program, "\xff"))}}
+	for _, tag := range []string{"", im.Game.Digest, yellowFixture.Digest} {
+		clear(program)
+		if tag != "" {
+			copy(program, romTag+tag+"\x00")
+		}
+		// A misplaced historical digest cannot override a cartridge tag.
+		im.Game.RestoreDigests = []string{fmt.Sprintf("%x", sha256.Sum256(program))}
+		_, err := matchThumbyGB(im.Data, bundle)
+		if (err == nil) != (tag == "" || tag == im.Game.Digest) {
+			t.Fatalf("wrong historical firmware decision for tag %q: %v", tag, err)
+		}
 	}
 }
 

@@ -633,6 +633,7 @@ struct gb_s
 		bool lcd_blank	: 1;
 		/* Set if MBC3O cart is used. */
 		bool cart_is_mbc3O : 1;
+		bool cart_has_rtc : 1;
 	};
 
 	/* Cartridge information:
@@ -796,17 +797,15 @@ uint8_t __gb_read(struct gb_s *gb, uint16_t addr)
 	case 0x1:
 	case 0x2:
 	case 0x3:
+		if(gb->mbc == 1 && gb->cart_mode_select)
+			return gb->gb_rom_read(gb, addr + (gb->selected_rom_bank & 0x60u) * ROM_BANK_SIZE);
 		return gb->gb_rom_read(gb, addr);
 
 	case 0x4:
 	case 0x5:
 	case 0x6:
 	case 0x7:
-		if(gb->mbc == 1 && gb->cart_mode_select)
-			return gb->gb_rom_read(gb,
-					       addr + ((gb->selected_rom_bank & 0x1F) - 1) * ROM_BANK_SIZE);
-		else
-			return gb->gb_rom_read(gb, addr + (gb->selected_rom_bank - 1) * ROM_BANK_SIZE);
+		return gb->gb_rom_read(gb, addr - ROM_BANK_SIZE + gb->selected_rom_bank * ROM_BANK_SIZE);
 
 	case 0x8:
 	case 0x9:
@@ -816,6 +815,8 @@ uint8_t __gb_read(struct gb_s *gb, uint16_t addr)
 	case 0xB:
 		if(gb->mbc == 3 && gb->cart_ram_bank >= 0x08)
 		{
+			if(!gb->cart_has_rtc || !gb->enable_cart_ram || gb->cart_ram_bank > 0x0c)
+				return 0xff;
 			return gb->rtc_latched.bytes[gb->cart_ram_bank - 0x08];
 		}
 		else if(gb->cart_ram && gb->enable_cart_ram)
@@ -872,7 +873,7 @@ uint8_t __gb_read(struct gb_s *gb, uint16_t addr)
 				0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
 				0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
 			};
-			return gb->hram_io[addr - IO_ADDR] | ortab[addr - IO_ADDR];
+			return gb->hram_io[addr - IO_ADDR] | ortab[addr - 0xFF10];
 #endif
 		}
 
@@ -899,7 +900,7 @@ void __gb_write(struct gb_s *gb, uint_fast16_t addr, uint8_t val)
 		/* Set RAM enable bit. MBC2 is handled in fall-through. */
 		if (gb->mbc > 0 && gb->mbc != 2)
 		{
-			if (gb->cart_ram)
+			if (gb->cart_ram || gb->cart_has_rtc)
 				gb->enable_cart_ram = ((val & 0x0F) == 0x0A);
 			return;
 		}
@@ -999,6 +1000,8 @@ void __gb_write(struct gb_s *gb, uint_fast16_t addr, uint8_t val)
 	case 0xB:
 		if(gb->mbc == 3 && gb->cart_ram_bank >= 0x08)
 		{
+			if(!gb->cart_has_rtc || !gb->enable_cart_ram || gb->cart_ram_bank > 0x0c)
+				return;
 			const uint8_t rtc_reg_mask[5] = {
 				0x3F, 0x3F, 0x1F, 0xFF, 0xC1
 			};
@@ -1085,6 +1088,8 @@ void __gb_write(struct gb_s *gb, uint_fast16_t addr, uint8_t val)
 		{
 		/* Joypad */
 		case 0x00:
+		{
+			uint8_t previous = gb->hram_io[IO_JOYP];
 			/* DMG P1 has two independent active-low select lines.
 			 * With neither selected all inputs read high, even with A/B
 			 * pressed. Otherwise a held button can mimic an SGB adapter. */
@@ -1093,8 +1098,10 @@ void __gb_write(struct gb_s *gb, uint_fast16_t addr, uint8_t val)
 				gb->hram_io[IO_JOYP] &= 0xF0 | (gb->direct.joypad >> 4);
 			if(!(val & 0x20))
 				gb->hram_io[IO_JOYP] &= 0xF0 | gb->direct.joypad;
-
+			if(previous & ~gb->hram_io[IO_JOYP] & 0x0f)
+				gb->hram_io[IO_IF] |= CONTROL_INTR;
 			return;
+		}
 
 		/* Serial */
 		case 0x01:
@@ -1458,6 +1465,7 @@ static int compare_sprites(const struct sprite_data *const sd1, const struct spr
 void __gb_draw_line(struct gb_s *gb)
 {
 	uint8_t pixels[160] = {0};
+	uint8_t bg_index[LCD_WIDTH] = {0};
 
 	/* If LCD not initialised by front-end, don't render anything. */
 	if(gb->display.lcd_draw_line == NULL)
@@ -1564,6 +1572,7 @@ void __gb_draw_line(struct gb_s *gb)
 
 			/* copy background */
 			c = (t1 & 0x1) | ((t2 & 0x1) << 1);
+			bg_index[disp_x] = c;
 			pixels[disp_x] = gb->display.bg_palette[c];
 #if PEANUT_GB_12_COLOUR
 			pixels[disp_x] |= LCD_PALETTE_BG;
@@ -1632,6 +1641,7 @@ void __gb_draw_line(struct gb_s *gb)
 
 			// copy window
 			c = (t1 & 0x1) | ((t2 & 0x1) << 1);
+			bg_index[disp_x] = c;
 			pixels[disp_x] = gb->display.bg_palette[c];
 #if PEANUT_GB_12_COLOUR
 			pixels[disp_x] |= LCD_PALETTE_BG;
@@ -1662,7 +1672,7 @@ void __gb_draw_line(struct gb_s *gb)
 		 * to the maximum number sprites that the Game Boy is able to
 		 * render on each line (10 sprites). */
 		for(sprite_number = first_sprite;
-				sprite_number < NUM_SPRITES;
+				sprite_number < NUM_SPRITES && number_of_sprites < MAX_SPRITES_LINE;
 				sprite_number++)
 		{
 			/* Sprite Y position. */
@@ -1687,13 +1697,10 @@ void __gb_draw_line(struct gb_s *gb)
 				if(compare_sprites(&sprites_to_render[place - 1], &current) < 0)
 					break;
 			}
-			if(place >= MAX_SPRITES_LINE)
-				continue;
 			for (uint8_t i = number_of_sprites; i > place; --i) {
 				sprites_to_render[i] = sprites_to_render[i - 1];
 			}
-			if(number_of_sprites < MAX_SPRITES_LINE)
-				number_of_sprites++;
+			number_of_sprites++;
 			sprites_to_render[place] = current;
 		}
 #endif
@@ -1772,9 +1779,16 @@ void __gb_draw_line(struct gb_s *gb)
 			for(disp_x = start; disp_x != end; disp_x += dir)
 			{
 				uint8_t c = (t1 & 0x1) | ((t2 & 0x1) << 1);
-				// check transparency / sprite overlap / background overlap
-
-				if(c && !(OF & OBJ_PRIORITY && !((pixels[disp_x] & 0x3) == gb->display.bg_palette[0])))
+				/* A higher-priority OBJ can mask a lower one even when
+				 * hidden behind the original nonzero BG or window index. */
+				if(c && (OF & OBJ_PRIORITY) && bg_index[disp_x])
+				{
+					pixels[disp_x] = gb->display.bg_palette[bg_index[disp_x]];
+#if PEANUT_GB_12_COLOUR
+					pixels[disp_x] |= LCD_PALETTE_BG;
+#endif
+				}
+				else if(c)
 				{
 					/* Set pixel colour. */
 					pixels[disp_x] = (OF & OBJ_PALETTE)
@@ -2477,67 +2491,8 @@ void __gb_step_cpu(struct gb_s *gb)
 		break;
 
 	case 0x76: /* HALT */
-	{
-		int_fast16_t halt_cycles = INT_FAST16_MAX;
-
-		/* TODO: Emulate HALT bug? */
 		gb->gb_halt = true;
-
-		if(gb->hram_io[IO_SC] & SERIAL_SC_TX_START)
-		{
-			int serial_cycles = SERIAL_CYCLES -
-				gb->counter.serial_count;
-
-			if(serial_cycles < halt_cycles)
-				halt_cycles = serial_cycles;
-		}
-
-		if(gb->hram_io[IO_TAC] & IO_TAC_ENABLE_MASK)
-		{
-			int tac_cycles = TAC_CYCLES[gb->hram_io[IO_TAC] & IO_TAC_RATE_MASK] -
-				gb->counter.tima_count;
-
-			if(tac_cycles < halt_cycles)
-				halt_cycles = tac_cycles;
-		}
-
-		if((gb->hram_io[IO_LCDC] & LCDC_ENABLE))
-		{
-			int lcd_cycles;
-
-			/* If LCD is in HBlank, calculate the number of cycles
-			 * until the end of HBlank and the start of mode 2 or
-			 * mode 1. */
-			if((gb->hram_io[IO_STAT] & STAT_MODE) == IO_STAT_MODE_HBLANK)
-			{
-				lcd_cycles = LCD_MODE0_HBLANK_MAX_DRUATION - gb->counter.lcd_count;
-			}
-			else if((gb->hram_io[IO_STAT] & STAT_MODE) == IO_STAT_MODE_OAM_SCAN)
-			{
-				lcd_cycles = LCD_MODE3_LCD_DRAW_MIN_DURATION - gb->counter.lcd_count;
-			}
-			else if((gb->hram_io[IO_STAT] & STAT_MODE) == IO_STAT_MODE_LCD_DRAW)
-			{
-				lcd_cycles = LCD_MODE0_HBLANK_MAX_DRUATION - gb->counter.lcd_count;
-			}
-			else
-			{
-				/* VBlank */
-				lcd_cycles = LCD_LINE_CYCLES - gb->counter.lcd_count;
-			}
-
-			if(lcd_cycles < halt_cycles)
-				halt_cycles = lcd_cycles;
-		}
-
-		/* Some halt cycles may already be very high, so make sure we
-		 * don't underflow here. */
-		if(halt_cycles <= 0)
-			halt_cycles = 4;
-
-		inst_cycles = (uint_fast16_t)halt_cycles;
 		break;
-	}
 
 	case 0x77: /* LD (HL), A */
 		__gb_write(gb, gb->cpu_reg.hl.reg, gb->cpu_reg.a);
@@ -3283,6 +3238,38 @@ void __gb_step_cpu(struct gb_s *gb)
 
 	do
 	{
+		/* Re-evaluate every wake source after each halted LCD transition. */
+		if(gb->gb_halt)
+		{
+			int cycles;
+			if(!(gb->hram_io[IO_LCDC] & LCDC_ENABLE))
+			{
+				cycles = LCD_FRAME_CYCLES - (int)gb->counter.lcd_off_count;
+				if(cycles > SERIAL_CYCLES)
+					cycles = SERIAL_CYCLES;
+			}
+			else
+			{
+				unsigned mode = gb->hram_io[IO_STAT] & STAT_MODE;
+				int end = mode == IO_STAT_MODE_OAM_SCAN ? LCD_MODE2_OAM_SCAN_END :
+					mode == IO_STAT_MODE_LCD_DRAW ? LCD_MODE3_LCD_DRAW_END : LCD_LINE_CYCLES;
+				cycles = end - (int)gb->counter.lcd_count;
+			}
+			if(gb->hram_io[IO_SC] & SERIAL_SC_TX_START)
+			{
+				int serial = SERIAL_CYCLES - (int)gb->counter.serial_count;
+				if(serial < cycles)
+					cycles = serial;
+			}
+			if(gb->hram_io[IO_TAC] & IO_TAC_ENABLE_MASK)
+			{
+				int timer = (int)TAC_CYCLES[gb->hram_io[IO_TAC] & IO_TAC_RATE_MASK] -
+					(int)gb->counter.tima_count;
+				if(timer < cycles)
+					cycles = timer;
+			}
+			inst_cycles = cycles > 0 ? cycles : 4;
+		}
 		/* DIV register timing */
 		gb->counter.div_count += inst_cycles;
 		while(gb->counter.div_count >= DIV_CYCLES)
@@ -3292,7 +3279,7 @@ void __gb_step_cpu(struct gb_s *gb)
 		}
 
 		/* Check for RTC tick. */
-		if(gb->mbc == 3 && (gb->rtc_real.reg.high & 0x40) == 0)
+		if(gb->cart_has_rtc && (gb->rtc_real.reg.high & 0x40) == 0)
 		{
 			gb->counter.rtc_count += inst_cycles;
 			while(PGB_UNLIKELY(gb->counter.rtc_count >= RTC_CYCLES))
@@ -3497,11 +3484,6 @@ void __gb_step_cpu(struct gb_s *gb)
 				if(gb->hram_io[IO_STAT] & STAT_MODE_2_INTR)
 					gb->hram_io[IO_IF] |= LCDC_INTR;
 
-				/* If halted immediately jump to next LCD mode.
-				 * From OAM Search to LCD Draw. */
-				//if(gb->counter.lcd_count < LCD_MODE2_OAM_SCAN_END)
-				//	inst_cycles = LCD_MODE2_OAM_SCAN_END - gb->counter.lcd_count;
-				inst_cycles = LCD_MODE2_OAM_SCAN_DURATION;
 			}
 		}
 		/* Go from Mode 3 (LCD Draw) to Mode 0 (HBLANK). */
@@ -3513,9 +3495,6 @@ void __gb_step_cpu(struct gb_s *gb)
 			if(gb->hram_io[IO_STAT] & STAT_MODE_0_INTR)
 				gb->hram_io[IO_IF] |= LCDC_INTR;
 
-			/* If halted immediately, jump from OAM Scan to LCD Draw. */
-			if (gb->counter.lcd_count < LCD_MODE0_HBLANK_MAX_DRUATION)
-				inst_cycles = LCD_MODE0_HBLANK_MAX_DRUATION - gb->counter.lcd_count;
 		}
 		/* Go from Mode 2 (OAM Scan) to Mode 3 (LCD Draw). */
 		else if((gb->hram_io[IO_STAT] & STAT_MODE) == IO_STAT_MODE_OAM_SCAN &&
@@ -3526,9 +3505,6 @@ void __gb_step_cpu(struct gb_s *gb)
 			if(!gb->lcd_blank)
 				__gb_draw_line(gb);
 #endif
-			/* If halted immediately jump to next LCD mode. */
-			if (gb->counter.lcd_count < LCD_MODE3_LCD_DRAW_MIN_DURATION)
-				inst_cycles = LCD_MODE3_LCD_DRAW_MIN_DURATION - gb->counter.lcd_count;
 		}
 	} while(gb->gb_halt && !gb->gb_frame &&
 			(gb->hram_io[IO_IF] & gb->hram_io[IO_IE] & ANY_INTR) == 0);
@@ -3627,7 +3603,7 @@ void gb_reset(struct gb_s *gb)
 	/* Initialise MBC values. */
 	gb->selected_rom_bank = 1;
 	gb->cart_ram_bank = 0;
-	gb->enable_cart_ram = 0;
+	gb->enable_cart_ram = gb->mbc == 0 && gb->cart_ram;
 	gb->cart_mode_select = 0;
 
 	/* Use values as though the boot ROM was already executed. */
@@ -3768,19 +3744,25 @@ enum gb_init_error_e gb_init(struct gb_s *gb,
 	/* Check if cartridge type is supported, and set MBC type. */
 	{
 		const uint8_t mbc_value = gb->gb_rom_read(gb, mbc_location);
+		gb->cart_has_rtc = mbc_value == 0x0f || mbc_value == 0x10;
 
 		if(mbc_value > sizeof(cart_mbc) - 1 ||
 				(gb->mbc = cart_mbc[mbc_value]) == -1)
 			return GB_INIT_CARTRIDGE_UNSUPPORTED;
 	}
 
-	gb->num_rom_banks_mask = num_rom_banks_mask[gb->gb_rom_read(gb, bank_count_location)] - 1;
+	const uint8_t rom_code = gb->gb_rom_read(gb, bank_count_location);
+	const uint8_t ram_code = gb->gb_rom_read(gb, ram_size_location);
+	if(rom_code >= sizeof(num_rom_banks_mask) / sizeof(num_rom_banks_mask[0]) ||
+			ram_code >= sizeof(num_ram_banks))
+		return GB_INIT_CARTRIDGE_UNSUPPORTED;
+	gb->num_rom_banks_mask = num_rom_banks_mask[rom_code] - 1;
 	gb->cart_ram = cart_ram[gb->gb_rom_read(gb, mbc_location)];
-	gb->num_ram_banks = num_ram_banks[gb->gb_rom_read(gb, ram_size_location)];
+	gb->num_ram_banks = num_ram_banks[ram_code];
 
 	/* If the ROM says that it support RAM, but has 0 RAM banks, then
 	 * disable RAM reads from the cartridge. */
-	if(gb->cart_ram == 0 || gb->num_ram_banks == 0)
+	if(gb->cart_ram == 0 || (gb->num_ram_banks == 0 && gb->mbc != 2))
 	{
 		gb->cart_ram = 0;
 		gb->num_ram_banks = 0;

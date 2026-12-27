@@ -124,6 +124,11 @@ func (im *Image) validMetadata() bool {
 	if im == nil || len(im.Data) != GameEnd || im.Game == nil {
 		return false
 	}
+	game := ProfileByID(im.Game.ID)
+	if !game.SameGame(im.Game) || game.Size != im.Game.Size || !game.validOptions(im.Options) ||
+		!game.matchesTag(im.Data[:MetaOffset]) {
+		return false
+	}
 	meta := im.Data[MetaOffset : MetaOffset+24]
 	read := binary.LittleEndian.Uint32
 	return string(meta[:8]) == "THGB1001" && read(meta[8:]) == im.Game.ID &&

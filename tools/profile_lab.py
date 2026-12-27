@@ -21,16 +21,19 @@ import zlib
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 sys.path.insert(0, str(ROOT / "companion"))
-from firmware import profiles
+from firmware import catalog_fields, profiles
 # Conservative subset of the vendor core's gb_init tables. No RTC, special
 # peripherals, rumble, or MBC2 half-byte SRAM in this starting configuration.
 MAPPERS = {0: 0, 1: 1, 2: 1, 3: 1, 8: 0, 9: 0, 17: 3, 18: 3, 19: 3, 25: 5, 26: 5, 27: 5}
+ROM_FIELDS = ("sha256", "crc32", "rom_bytes")
+SOURCE_SHADES = bytes(255 - 85 * (i & 3) for i in range(256))
 
 
 def cartridge(path):
-    if not 0x150 <= path.stat().st_size <= 8 * 1024 * 1024:
+    with path.open("rb") as stream:
+        data = stream.read(8 * 1024 * 1024 + 1)
+    if not 0x150 <= len(data) <= 8 * 1024 * 1024:
         raise ValueError("Expected a cartridge header and at most 8 MiB")
-    data = path.read_bytes()
     kind, size, ram = data[0x147:0x14A]
     declared = 32768 << size if size <= 8 else None
     problems = []
@@ -44,6 +47,10 @@ def cartridge(path):
         problems.append("Color-only cartridge")
     if kind not in MAPPERS:
         problems.append("Mapper or peripheral requires separate review")
+    elif MAPPERS[kind] == 0 and (size or ram > 2):
+        problems.append("An unbanked cartridge can address only 32 KiB ROM and 8 KiB RAM")
+    if kind in (0, 1, 17, 25) and ram:
+        problems.append("Cartridge type has no RAM but the header declares RAM")
     if ram not in (0, 1, 2, 3):
         problems.append("Unsupported RAM code or more than 32 KiB SRAM")
     info = dict(
@@ -69,7 +76,7 @@ def initialize(folder, info):
     )
     entry = dict(title=info["header_title"], language="", renderer=folder.name,
                  save_name=folder.name + ".sav", save_format="", sound=False, changes=[])
-    entry.update({field: info[field] for field in ("rom_bytes", "sha256", "crc32")})
+    entry.update({field: info[field] for field in ROM_FIELDS})
     (folder / "profile.json").write_text(json.dumps(entry, indent=2) + "\n", encoding="utf8")
     (folder / "screens.csv").write_text(
         "view,screen,signal,trace,guest_frame,expected,observed,physical_check\n"
@@ -82,16 +89,27 @@ def registered_profile(info, key=None):
     for name, game in profiles().items():
         if key is not None and key != name:
             continue
-        if all(game[k] == info[k] for k in ("sha256", "crc32", "rom_bytes")):
+        if all(game[k] == info[k] for k in ROM_FIELDS):
             return name, game
     raise ValueError(f"Cartridge does not match {key or 'any registered profile'}")
 
 
-def compile_host(out, info, draft, key=None):
+def load_host(dll, key, renderer):
+    host = c.CDLL(str(dll.resolve()))
+    host.peek.restype = c.c_void_p
+    host.info.restype = c.c_uint
+    host.machine_init.argtypes = (c.c_void_p, c.c_void_p, c.c_uint)
+    host.use_full_raster.restype = host.lcd_subframes.restype = None
+    host.profile_key = key
+    host.renderer = renderer
+    return host
+
+
+def compile_host(out, info, draft, key=None, *, create_output=False):
     core = ROOT / "core"
     cmd = [
         "gcc",
-        "-shared",
+        "-dynamiclib" if sys.platform == "darwin" else "-shared",
         "-O3",
         "-DSIMULATOR",
         "-DENABLE_SOUND=1",
@@ -101,20 +119,31 @@ def compile_host(out, info, draft, key=None):
         "-DPROFILE_ROM_CRC=0x" + info["crc32"] + "u",
         '-DPROFILE_ROM_SHA256="' + info["sha256"] + '"',
         "-I" + str(core),
-        "-I" + str(ROOT / "vendor"),
     ]
+    if sys.platform != "win32":
+        cmd.append("-fPIC")
     if draft:
-        identity = json.loads((draft / "identity.json").read_text(encoding="utf8"))
+        folder = draft.resolve()
+        identity = json.loads((folder / "identity.json").read_text(encoding="utf8"),
+                              object_pairs_hook=catalog_fields)
         if identity != info:
             raise ValueError("Wrong ROM revision or changed draft identity")
-        key = draft.name
-        folder = draft
+        entry = folder / "profile.json"
+        if entry.exists():
+            game = json.loads(entry.read_text(encoding="utf8"), object_pairs_hook=catalog_fields)
+            if not isinstance(game, dict) or any(game.get(k) != info[k] for k in ROM_FIELDS):
+                raise ValueError("Draft profile.json does not match this ROM")
+        key = folder.name
     else:
         key, game = registered_profile(info, key)
         folder = ROOT / "profiles" / game["renderer"]
-    cmd.append("-I" + str(folder))
-    sources = sorted(folder.glob("*.c"))
-    dll = out / "review.dll"
+    cmd.extend(["-I" + str(folder), "-I" + str(ROOT / "vendor")])
+    sources = sorted(path for path in folder.glob("*.c") if path.is_file())
+    if not sources or not (folder / "profile_hooks.h").is_file():
+        raise ValueError(f"Expected profile_hooks.h and C sources in {folder}")
+    if create_output:
+        out.mkdir(parents=True, exist_ok=False)
+    dll = out.absolute() / "review.dll"
     subprocess.run(
         cmd
         + [
@@ -128,10 +157,7 @@ def compile_host(out, info, draft, key=None):
         ],
         check=True,
     )
-    host = c.CDLL(str(dll.resolve()))
-    host.peek.restype = c.c_void_p
-    host.profile_key = key
-    return host
+    return load_host(dll, key, folder.name)
 
 
 def png(w, h, pixels):
@@ -150,8 +176,7 @@ def png(w, h, pixels):
     return base64.b64encode(raw).decode("ascii")
 
 
-def capture(page, n, v, gb, lcd):
-    source = gb.translate(bytes(255 - 85 * (i & 3) for i in range(256)))
+def capture(page, n, v, source, lcd):
     planes = [lcd[i:i+360] for i in range(0, len(lcd), 360)]
     oled = bytes(
         sum((plane[(y // 8) * 72 + x] >> (y % 8)) & 1 for plane in planes) * 255 // len(planes)
@@ -167,28 +192,39 @@ def capture(page, n, v, gb, lcd):
 
 
 def review(args, rom, info):
-    buttons = args.pad.read_bytes() if args.pad else bytes(args.frames or 600)
-    if args.frames is not None:
-        buttons = buttons[: args.frames]
-        if len(buttons) != args.frames:
-            raise ValueError("Input recording is shorter than the requested run")
-    if len(buttons) < args.start:
+    available = args.pad.stat().st_size if args.pad else 600
+    count = args.frames if args.frames is not None else available
+    if count > 0xffffffff:
+        raise ValueError("Frame count exceeds the simulator's 32-bit counter")
+    if count < args.start:
         raise ValueError("No inputs at the requested start frame")
+    buttons = None
+    if args.pad:
+        if available < count:
+            raise ValueError("Input recording is shorter than the requested run")
+        with args.pad.open("rb") as trace:
+            buttons = trace.read(count)
+        if len(buttons) != count:
+            raise ValueError("Input recording changed while reading")
     save = None
     if args.save:
-        if args.save.stat().st_size != 32768:
-            raise ValueError("Expected a 32 KiB save")
-        save = args.save.read_bytes()
+        with args.save.open("rb") as stream:
+            save = stream.read(32769)
         if len(save) != 32768:
-            raise ValueError("Save size changed while reading")
+            raise ValueError("Expected a 32 KiB save")
     options = 1 | (8 if args.temporal else 0) | args.profile_bits
     planes = (c.c_ubyte * 1080)()
     out = args.out
-    out.mkdir(parents=True, exist_ok=False)
-    host = compile_host(out, info, args.draft, args.profile)
+    reference = compile_host(out, info, args.draft, args.profile, create_output=True)
+    # machine_init resets the core, but each renderer may also have file-local
+    # or function-local static state. Give both passes a fresh module.
+    replay = out / "cropped.dll"
+    shutil.copyfile(out / "review.dll", replay)
+    cropped = load_host(replay, reference.profile_key, reference.renderer)
     views, sample, stale = {}, 0, 0
+    inputs = hashlib.sha256()
     digest = hashlib.sha256()
-    for full in (True, False):
+    for full, host in ((True, reference), (False, cropped)):
         host.use_full_raster(int(full))
         if host.machine_init(rom, save, options):
             raise ValueError("Cartridge initialization failed")
@@ -226,10 +262,16 @@ def review(args, rom, info):
                         "source_changed",
                         "oled_changed",
                         "sample",
+                        "hold_ticks",
                     )
                 )
-            for n, key in enumerate(buttons, 1):
+            for n in range(1, count + 1):
+                key = buttons[n - 1] if buttons is not None else 0
+                if full:
+                    inputs.update(bytes([key]))
                 fault = host.run(1, key)
+                if fault == -2:
+                    raise ValueError(f"Presentation hold exceeded 65535 ticks at guest frame {n}")
                 if fault:
                     raise ValueError(
                         f"CPU fault at guest frame {n}, PC {fault:04x}"
@@ -238,19 +280,23 @@ def review(args, rom, info):
                     continue
                 draws += 1
                 v = host.info(8)
+                if v > 255:
+                    raise ValueError(f"View ID must be in 0-255 at guest frame {n}")
+                held = host.info(11)
                 if args.temporal:
                     host.lcd_subframes(planes)
                     lcd = bytes(planes)
                 else:
                     lcd = c.string_at(oled, 360)
-                record = struct.pack("<II", n, v) + lcd
+                record = struct.pack("<IBH", n, v, held) + lcd
                 if not full:
                     if record != ref.read(len(record)):
-                        raise ValueError(f"Raster mismatch at frame {n}, view {v}")
+                        raise ValueError(f"Raster mismatch at frame {n}, view {v}, hold {held} ticks")
                     continue
                 ref.write(record)
                 digest.update(bytes([v]) + lcd)
-                pic = c.string_at(source, 23040)
+                # Ignore BG/sprite tags that don't change the visible shade.
+                pic = c.string_at(source, 23040).translate(SOURCE_SHADES)
                 a, b = pic != last_pic, lcd != last_lcd
                 stale += int(a and not b)
                 views[v] = views.get(v, 0) + 1
@@ -273,20 +319,23 @@ def review(args, rom, info):
                         int(a),
                         int(b),
                         int(show),
+                        held,
                     )
                 )
                 last, last_pic, last_lcd = v, pic, lcd
-            if not draws or host.info(0) != len(buttons) or (not full and ref.read(1)):
+            if not draws or host.info(0) != count or (not full and ref.read(1)):
                 raise ValueError("Incomplete replay")
     if not sample:
         raise ValueError("No display update in the requested sampling interval")
     report = dict(
         profile=host.profile_key,
+        renderer=host.renderer,
+        draft=args.draft is not None,
         options=options,
         initial_save_sha256=hashlib.sha256(save).hexdigest() if save is not None else None,
         rom=info["sha256"],
-        inputs=hashlib.sha256(buttons).hexdigest(),
-        frames=len(buttons),
+        inputs=inputs.hexdigest(),
+        frames=count,
         display_updates=draws,
         layouts=views,
         source_changed_oled_held=stale,

@@ -35,7 +35,7 @@ func (l *link) raw(code string) (string, error) {
 	return strings.TrimSpace(data), nil
 }
 
-func (l *link) identifyStock(usbSerial string, sleep func(time.Duration)) (string, error) {
+func (l *link) identifyStock(usbSerial string, sleep func(time.Duration)) (serial string, err error) {
 	if err := l.send("\r\x03\x03"); err != nil {
 		return "", err
 	}
@@ -46,6 +46,12 @@ func (l *link) identifyStock(usbSerial string, sleep func(time.Duration)) (strin
 	if err := l.send("\r\x01"); err != nil {
 		return "", err
 	}
+	defer func() {
+		if err != nil {
+			// Leave the raw console without rebooting an unverified board.
+			err = errors.Join(err, l.send("\r\x02"))
+		}
+	}()
 	// An interrupted program can leave a friendly REPL prompt (>>>) first.
 	for attempts := 0; ; attempts++ {
 		prompt, err := l.until('>')
@@ -70,6 +76,13 @@ func (l *link) identifyStock(usbSerial string, sleep func(time.Duration)) (strin
 	return strings.ToUpper(id), nil
 }
 
+func (l *link) restartStock() error {
+	if err := l.send("machine.reset()\x04"); err != nil {
+		return fmt.Errorf("restart the Thumby to return to the stock menu: %w", err)
+	}
+	return nil
+}
+
 // BackupStock saves a verified image and restarts MicroPython in stock mode.
 func (c *Client) BackupStock(b Board, path string, report Progress) (err error) {
 	if !b.Stock || path == "" {
@@ -87,11 +100,7 @@ func (c *Client) BackupStock(b Board, path string, report Progress) (err error) 
 	if _, err = l.identifyStock(b.USBSerial, c.sleep); err != nil {
 		return err
 	}
-	defer func() {
-		if resetErr := l.send("machine.reset()\x04"); resetErr != nil {
-			err = errors.Join(err, fmt.Errorf("restart the Thumby to return to the stock menu: %w", resetErr))
-		}
-	}()
+	defer func() { err = errors.Join(err, l.restartStock()) }()
 	data, err := l.stockBackup(report)
 	if err != nil {
 		return err

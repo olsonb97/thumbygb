@@ -31,6 +31,7 @@ type simulator struct {
 	flash         []byte
 	pages, writes int
 	stockRestarts int
+	rawConsole    bool
 	fault         string
 }
 
@@ -82,6 +83,7 @@ func newBoard(t *testing.T, stock bool) *simulator {
 
 func testImage(options uint32) *Image {
 	im := &Image{yellowFixture, bytes.Repeat([]byte{0x5a}, GameEnd), options}
+	copy(im.Data, romTag+im.Game.Digest+"\x00")
 	meta := im.Data[MetaOffset:]
 	copy(meta, "THGB1001")
 	binary.LittleEndian.PutUint32(meta[8:], im.Game.ID)
@@ -201,7 +203,10 @@ func (c *console) Write(b []byte) (int, error) {
 	switch {
 	case cmd == "\r\x03\x03":
 	case cmd == "\r\x01":
+		s.rawConsole = true
 		c.in.WriteString(">>> \r\nraw REPL; CTRL-B to exit\r\n>")
+	case cmd == "\r\x02":
+		s.rawConsole = false
 	case strings.HasPrefix(cmd, "import machine,"):
 		fmt.Fprintf(&c.in, "OK%s\r\n\x04\x04>", strings.ToLower(s.id))
 	case strings.HasPrefix(cmd, "print(ubinascii."):
@@ -223,7 +228,9 @@ func (c *console) Write(b []byte) (int, error) {
 			s.t.Fatal("stock reset sent to a custom device")
 		}
 		s.stockRestarts++
+		s.rawConsole = false
 	case cmd == "machine.bootloader()\x04":
+		s.rawConsole = false
 		s.boot = true
 	case cmd == "TGB?\n":
 		game := fmt.Sprintf(" game=%08x", id)
@@ -529,7 +536,7 @@ func TestInstallAndSaves(t *testing.T) {
 	if !bytes.Equal(mustRead(t, backup), sampleSave()) {
 		t.Fatal("previous save not recoverable")
 	}
-	previous, err := os.Lstat(dest)
+	previous, err := SaveDestination(dest)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -550,6 +557,18 @@ func TestInstallAndSaves(t *testing.T) {
 }
 
 func TestAbortBeforeWriting(t *testing.T) {
+	t.Run("boot drive connected during stock identification", func(t *testing.T) {
+		s := newBoard(t, true)
+		s.client.drives = func() ([]volume, error) {
+			if s.rawConsole {
+				return []volume{{Root: "other"}}, nil
+			}
+			return nil, nil
+		}
+		if err := s.client.Flash(s.find(), testImage(1), nil, ignore); err == nil || s.rawConsole || s.boot || s.writes != 0 || s.stockRestarts != 1 {
+			t.Fatal("failed install left stock console interrupted", err)
+		}
+	})
 	t.Run("save committed between status and reboot", func(t *testing.T) {
 		s := newBoard(t, false)
 		s.fault = "commit before reboot"
@@ -566,7 +585,7 @@ func TestAbortBeforeWriting(t *testing.T) {
 		s := newBoard(t, true)
 		s.ep.USBSerial = "FEDCBA9876543210"
 		err := s.client.BackupStock(s.find(), filepath.Join(t.TempDir(), "stock.uf2"), ignore)
-		if err == nil || !strings.Contains(err.Error(), "does not match the USB serial") || s.pages != 0 || s.writes != 0 || s.boot {
+		if err == nil || !strings.Contains(err.Error(), "does not match the USB serial") || s.pages != 0 || s.writes != 0 || s.boot || s.rawConsole || s.stockRestarts != 0 {
 			t.Fatal("unexpected stock identity was accepted", err)
 		}
 	})

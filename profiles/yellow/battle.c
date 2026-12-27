@@ -66,6 +66,10 @@ static int battle_ink(int a, int b, int c, int d) {
     return coverage;
 }
 
+static int attack_shade(uint8_t pixel, int hidden, int mask) {
+    return (pixel & hidden) ? 0 : (pixel & 3) ^ mask;
+}
+
 static void battle_pixel(int x, int y, int ink, bool invert) {
     static const uint8_t thresholds[4][4] = {
         {0, 8, 2, 10}, {12, 4, 14, 6},
@@ -181,17 +185,15 @@ void yellow_battle_action(void) {
             int y = top + battle_edge(j);
             int bottom = top + battle_edge(j + 1) - 1;
             const uint8_t *a = g.frame[y], *b = g.frame[bottom];
-            // Some moves reverse the Game Boy palette mid-attack.
-            bool invert = (a[0] & 3) >= 2;
+            // Flashes can invert part of a frame. An effect can cover either edge.
+            bool invert = (g.bg_palette[y] & 2) != 0;
             bool hud = (foe && x < 88 && y < 32) || (player && x >= 72 && y >= 55);
-            bool hide_hud = hud && (a[x] & a[right] & b[x] & b[right] & 32);
+            // Suppress background samples individually where effects overlap the HUD.
+            int hidden = hud ? 32 : 0;
             int mask = invert ? 3 : 0;
-            int p = (a[x] & 3) ^ mask, q = (a[right] & 3) ^ mask;
-            int r = (b[x] & 3) ^ mask, s = (b[right] & 3) ^ mask;
-            int ink = battle_ink(p, q, r, s);
+            int ink = battle_ink(attack_shade(a[x], hidden, mask), attack_shade(a[right], hidden, mask),
+                                 attack_shade(b[x], hidden, mask), attack_shade(b[right], hidden, mask));
             // Keep narrow effect sprites visible through the compressed lane.
-            if (hide_hud)
-                ink = 0;
             if (lane >= 0 && lane < lane_width) {
                 for (int col = x; col <= right; col++) {
                     if ((!(a[col] & 32) && (((a[col] & 3) ^ mask) >= 2)) ||

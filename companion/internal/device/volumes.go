@@ -11,6 +11,8 @@ import (
 
 type volume struct{ Root, ID string }
 
+const uf2Marker = "INFO_UF2.TXT"
+
 func bootDrives() ([]volume, error) {
 	all, err := volumes()
 	if err != nil {
@@ -43,15 +45,14 @@ func checkVolume(v volume) (bool, error) {
 }
 
 func checkMarker(root *os.Root) (bool, error) {
-	const marker = "INFO_UF2.TXT"
-	info, err := root.Lstat(marker)
+	info, err := root.Lstat(uf2Marker)
 	if err != nil {
 		return false, err
 	}
 	if !info.Mode().IsRegular() || info.Size() > 4096 {
 		return false, nil
 	}
-	f, err := root.Open(marker)
+	f, err := root.Open(uf2Marker)
 	if err != nil {
 		return false, err
 	}

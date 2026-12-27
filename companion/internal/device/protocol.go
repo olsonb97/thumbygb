@@ -14,39 +14,11 @@ import (
 	"time"
 
 	"go.bug.st/serial"
-	"go.bug.st/serial/enumerator"
 )
 
 type port interface {
 	io.ReadWriteCloser
 	ResetInputBuffer() error
-}
-
-type endpoint struct {
-	Name, USBSerial string
-	Stock           bool
-	Other           bool
-}
-
-func endpoints() ([]endpoint, error) {
-	ports, err := enumerator.GetDetailedPortsList()
-	if err != nil {
-		return nil, err
-	}
-	var result []endpoint
-	for _, p := range ports {
-		if !p.IsUSB || !strings.EqualFold(p.VID, "2E8A") {
-			continue
-		}
-		pid := strings.ToUpper(p.PID)
-		if pid != "0003" && pid != "000F" {
-			result = append(result, endpoint{
-				Name: p.Name, USBSerial: p.SerialNumber, Stock: pid == "0005",
-				Other: pid != "0005" && pid != "000A",
-			})
-		}
-	}
-	return result, nil
 }
 
 func openPort(name string) (port, error) {
@@ -127,6 +99,11 @@ func (r *timedReader) Read(p []byte) (int, error) {
 		return 0, os.ErrDeadlineExceeded
 	}
 	n, err := r.Reader.Read(p)
+	// The driver's timeout is per read. A final chunk can arrive after
+	// the command deadline, and bufio would consume it even with an error.
+	if !r.deadline.IsZero() && time.Now().After(r.deadline) {
+		return 0, os.ErrDeadlineExceeded
+	}
 	if n == 0 && err == nil {
 		err = errors.New("no response from Thumby before timeout")
 	}

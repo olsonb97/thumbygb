@@ -1,4 +1,4 @@
-Peanut-GB, with local scanline and sprite visibility hooks, DMG joypad selection and HALT handling changes. https://github.com/deltabeard/Peanut-GB
+Peanut-GB, with local changes to cartridge handling, scanlines, sprites, input, sound registers and HALT timing. https://github.com/deltabeard/Peanut-GB
 /**
  * MIT License
  *

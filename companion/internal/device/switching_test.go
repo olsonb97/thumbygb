@@ -32,7 +32,8 @@ func secondGame(t *testing.T) *Image {
 	if err != nil || selected != g {
 		t.Fatal("selected wrong cartridge", err)
 	}
-	bundle := fstest.MapFS{"second.bin": {Data: bytes.Repeat([]byte{0x38}, 512)}}
+	program := append(bytes.Repeat([]byte{0x38}, 512), romTag+g.Digest+"\x00"...)
+	bundle := fstest.MapFS{"second.bin": {Data: program}}
 	image, err := selected.Package(bundle, path, Settings{})
 	if err != nil {
 		t.Fatal(err)

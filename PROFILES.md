@@ -16,7 +16,7 @@ Start-Process build/review-01/screens.html
 
 The tool checks the header, cartridge type, mapper and memory requirements. The current layout allows up to 1 MiB of ROM and 32 KiB of cartridge RAM. Color-only games, unsupported mappers and special hardware need separate work.
 
-Use a new directory for each review. Keep ROMs, saves, inputs and generated galleries out of Git.
+Use a new directory for each review. Keep ROMs, saves, inputs and generated galleries out of Git. To check the simulator with a synthetic cartridge, run `python tools/test_profile_lab.py`.
 
 ## Implement the display
 
@@ -50,11 +50,13 @@ A recording uses one byte per emulated frame. Combine the following bits or use 
 python tools/profile_lab.py review $rom --draft drafts/mygame --pad drafts/intro.pad --start 600 --frames 750 --every 2 --out build/review-02
 ```
 
-This replays from boot through frame 750 and starts sampling at frame 600. Omit `--pad` for an unattended run. Omit `--draft` to detect a registered cartridge, or require a specific match with `--profile yellow`.
+This replays from boot through frame 750 and starts sampling at frame 600. Omit `--pad` for an unattended run. With `--draft`, the tool checks the ROM against `identity.json` and, when present, the identity fields in `profile.json`. It compiles the C files in the draft folder. Omit `--draft` to detect a registered cartridge and use its catalog renderer, or require a specific match with `--profile yellow`.
 
 Use `--save path/to/copy.sav` to start with a validated 32 KiB save. The simulator leaves the input unchanged. Add `--temporal` to compare all three display passes and preview their average brightness. Flicker still needs a hardware check. Use `--profile-bits 0x300` for 70% zoom with the overworld zoom setting.
 
-The tool compares every OLED update with a second run that renders all scanlines. Review `screens.html` for legibility, `frames.csv` for scene changes and `report.json` for coverage and hashes. Both runs share the same layout logic, so a match alone cannot establish readability.
+The tool runs the renderer twice from a fresh start, once with all scanlines and once with the profile’s scanline selection. It checks every OLED update, including view IDs and presentation holds, even outside the gallery’s sampling interval. Both runs use the same sprite selection and layout logic, so a match alone cannot establish readability.
+
+Review `screens.html` for legibility and `report.json` for the selected renderer, coverage and hashes. In `frames.csv`, `source_changed` tracks visible shades and `hold_ticks` counts extra display periods before the new page appears. A hold exceeding 65,535 ticks on one guest frame stops the review to catch drafts that keep requesting another hold.
 
 ## Integrate a profile
 
@@ -62,10 +64,11 @@ The tool compares every OLED update with a second run that renders all scanlines
 2. Complete the draft’s `profile.json` and copy it to `companion/internal/device/catalog/<key>.json`. The filename sets the firmware key. Use lowercase letters, digits, underscores and hyphens, starting with a letter. Follow [yellow.json](companion/internal/device/catalog/yellow.json) for the field names.
 3. Use the generated `sha256`, `crc32` and `rom_bytes`. Each build supplies `PROFILE_ROM_SHA256`, `PROFILE_ROM_CRC` and `THGB_ROM_BYTES` to the C code. Give each revision a distinct `save_name`. Only add known older builds of the same cartridge to `restore_digests`, using SHA-256 of the firmware region padded with 0xff to offset 0x70000.
 4. Match `save_format` to a validator in [catalog.go](companion/internal/device/catalog.go). Verify the game’s final save write, timing and checksum before reusing a format. Implement `profile_write`, `profile_save_writing` and `profile_valid` in the renderer. Test incomplete writes and recovery from the previous slot.
-5. Set `sound` and list the visible adaptations in `changes`. Omit `settings` to show only firmware controls. For `overworldZoom`, bits 8–11 encode steps out from 100%. Other settings can use bits 8–31 with a matching Go encoder and C decoder. Bits 0–7 belong to the firmware.
+5. Set `sound` and list the visible adaptations in `changes`. Omit `settings` to show only firmware controls. Bits 0–7 belong to the firmware. Profile settings use bits 8–31. Define `encode` and `validProfileBits` together in [catalog.go](companion/internal/device/catalog.go) so flash and restore accept the same values. Decode them in `PROFILE_CONFIGURE`. For example, `overworldZoom` stores 0–10 steps out from 100% in bits 8–11.
 6. From `companion/`, run `python build.py` and `go test -tags webkit2_41 ./...`. The tests cover two-way game switches, stale files, canceled backups, and recovery with synthetic data. The app checks each embedded firmware against its ROM identity.
 
-Rebuild the firmware bundle after changing a catalog entry. The manifest covers the full catalog, including settings, save rules and renderer selection. Changing a renderer’s C code also requires a rebuild, even when its catalog entry stays the same.
+   Rebuild the bundle after changing a catalog entry or firmware source. The manifest covers the full catalog, `CMakeLists.txt`, the core, device and vendor sources, and each selected renderer’s sources.
+
 7. Before listing support, test both switch directions with disposable saves on a Thumby. Confirm the outgoing save is backed up, the new game starts empty, and a same-game settings change keeps the save. Check controls, restart verification, SRAM use and readability.
 
 ### Related editions

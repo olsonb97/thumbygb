@@ -3,8 +3,26 @@
 #include <assert.h>
 #include <string.h>
 #include "minigb_apu.h"
+#include "../device/playback.h"
+
+static void check_playback_clock(unsigned hz) {
+    unsigned period = playback_period(hz, AUDIO_SAMPLES);
+    unsigned queued = PLAYBACK_LEAD;
+    uint64_t remaining = 0;
+    // Model nine hours of PWM consumption at the guest frame cadence.
+    for (unsigned frame = 0; frame < 2000000; ++frame) {
+        uint64_t cost = (playback_wrap(period, queued) + 1ull) * 4194304u;
+        remaining += (uint64_t)hz * 70224u;
+        queued += AUDIO_SAMPLES;
+        queued -= remaining / cost;
+        remaining %= cost;
+        assert(queued >= PLAYBACK_LEAD - 1 && queued <= PLAYBACK_LEAD + 1);
+    }
+}
 
 int main(void) {
+    check_playback_clock(125000000);
+    check_playback_clock(133000000);
     struct minigb_apu_ctx audible, muted;
     audio_sample_t samples[AUDIO_SAMPLES_TOTAL];
     minigb_apu_audio_init(&audible);

@@ -98,7 +98,7 @@ func TestDestinationChanged(t *testing.T) {
 	if err := os.WriteFile(path, []byte("original"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	prev, err := os.Lstat(path)
+	prev, err := SaveDestination(path)
 	if err != nil {
 		t.Fatal(err)
 	}

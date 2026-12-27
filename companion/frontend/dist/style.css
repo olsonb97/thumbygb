@@ -102,8 +102,8 @@ output { text-align: right; font-size: 13px; font-weight: 650; color: var(--teal
 #flash:hover:enabled { background: #00554c; }
 #flash:disabled { background: #e2e9ed; color: #5e6e7e; border-color: var(--line); }
 
-.device-panel { display: flex; flex-direction: column; gap: 12px; overflow-y: auto; }
-.device-panel > :not(.supported) { flex: none; }
+.device-panel { display: flex; flex-direction: column; gap: 10px; overflow-y: auto; }
+.device-panel > * { flex: none; }
 .device-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 #connection { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; font-weight: 650; }
 #connection::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: #ba3e36; }
@@ -115,21 +115,14 @@ output { text-align: right; font-size: 13px; font-weight: 650; color: var(--teal
 #device-detail { margin-top: 3px; font-size: 12px; color: var(--muted); }
 #device-detail:empty { display: none; }
 .saves, .firmware-tools { display: grid; gap: 8px; padding-top: 12px; border-top: 2px solid var(--line); }
-.supported {
-  flex: 1;
-  min-height: 88px;
-  display: grid;
-  grid-template-rows: auto minmax(0, 1fr);
-  border: 2px solid var(--line);
-  border-radius: 5px;
-  overflow: hidden;
-}
-.supported h3 { padding: 9px 12px; border-bottom: 2px solid var(--line); }
+.sidebar { display: flex; flex-direction: column; gap: inherit; min-height: 0; min-width: 0; }
+.supported { flex: 1 0 108px; display: grid; grid-template-rows: auto minmax(0, 1fr); padding-bottom: 4px; overflow: hidden; }
+.supported h2 { border-bottom: 2px solid var(--line); padding-bottom: 12px; }
 #supported-games { overflow-y: auto; }
 #supported-games details + details { border-top: 2px solid var(--line); }
-#supported-games summary { padding: 9px 12px; font-size: 13px; font-weight: 650; cursor: pointer; }
+#supported-games summary { padding: 9px 0; font-size: 14px; font-weight: 650; cursor: pointer; }
 #supported-games summary:focus-visible { outline-offset: -3px; }
-.game-profile { display: grid; gap: 6px; padding: 0 12px 12px; font-size: 12px; }
+.game-profile { display: grid; gap: 4px; padding: 0 0 5px; font-size: 12px; }
 .game-profile ul { margin: 0; padding-left: 16px; }
 .game-profile code { overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
 .game-profile button { min-height: 28px; justify-self: start; font-size: 12px; }

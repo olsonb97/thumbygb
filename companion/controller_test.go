@@ -27,7 +27,7 @@ type fakeClient struct {
 }
 
 func (c *fakeClient) Find(*device.Board) (*device.Board, error) { b := c.board; return &b, nil }
-func (c *fakeClient) Download(_ device.Board, path string, _ os.FileInfo, report device.Progress) error {
+func (c *fakeClient) Download(_ device.Board, path string, _ *device.SaveSnapshot, report device.Progress) error {
 	c.download = path
 	report("Reading save")
 	return nil

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"hash/crc32"
 	"io/fs"
-	"os"
 	"time"
 )
 
@@ -102,7 +101,7 @@ func (c *Client) session(b Board) (*link, error) {
 	return connect(p), nil
 }
 
-func (c *Client) Download(b Board, path string, previous os.FileInfo, report Progress) error {
+func (c *Client) Download(b Board, path string, previous *SaveSnapshot, report Progress) error {
 	if !b.CanDownload() {
 		return errors.New("no save available to download")
 	}
@@ -134,7 +133,7 @@ type transfer struct {
 }
 
 func (c *Client) Flash(b Board, im *Image, saveBackup SaveBackupPicker, report Progress) error {
-	if !im.validMetadata() || !ProfileByID(im.Game.ID).SameGame(im.Game) {
+	if !im.validMetadata() {
 		return errors.New("game image does not match a supported profile")
 	}
 	return c.transfer(b, transfer{image: im, saveBackup: saveBackup}, report)
@@ -147,7 +146,7 @@ func (c *Client) Upload(b Board, save []byte, chooseBackup SaveBackupPicker, rep
 	return c.transfer(b, transfer{upload: save, saveBackup: chooseBackup}, report)
 }
 
-func (c *Client) transfer(b Board, t transfer, report Progress) error {
+func (c *Client) transfer(b Board, t transfer, report Progress) (result error) {
 	if !b.Stock && !b.Ready() {
 		return errors.New("wait for the device to finish saving")
 	}
@@ -165,8 +164,15 @@ func (c *Client) transfer(b Board, t transfer, report Progress) error {
 	}()
 	var before metadata
 	var current []byte
+	stockConsole := false
 	if b.Stock {
 		b.Serial, err = l.identifyStock(b.USBSerial, c.sleep)
+		stockConsole = err == nil
+		defer func() {
+			if stockConsole {
+				result = errors.Join(result, l.restartStock())
+			}
+		}()
 	} else {
 		before, current, err = l.inspect(b, report)
 	}
@@ -220,6 +226,7 @@ func (c *Client) transfer(b Board, t transfer, report Progress) error {
 	}
 	report("Waiting for the Thumby boot drive…")
 	if b.Stock {
+		stockConsole = false
 		err = l.send("machine.bootloader()\x04")
 	} else {
 		last, e := l.check()

@@ -60,8 +60,10 @@ static _Noreturn void error(struct gb_s *p, const enum gb_error_e e, const uint1
 }
 
 static void line(struct gb_s *p, const uint8_t *data, const uint_fast8_t y) {
-    if (y < 144)
+    if (y < 144) {
+        g.bg_palette[y] = p->hram_io[IO_BGP];
         memcpy(g.frame[y], data, sizeof g.frame[y]);
+    }
     if (y == 143)
         g.ready = 1;
 }
@@ -69,6 +71,8 @@ static void line(struct gb_s *p, const uint8_t *data, const uint_fast8_t y) {
 int machine_init(const uint8_t *rom, const uint8_t *save, unsigned options) {
     memset(&g, 0, sizeof(g));
     memset(&chip, 0, sizeof(chip));
+    if (rom[0x148] > 5 || (32768u << rom[0x148]) != ROM_SIZE || rom[0x149] > 3)
+        return GB_INIT_CARTRIDGE_UNSUPPORTED;
 #if ENABLE_SOUND
     minigb_apu_audio_init(&apu);
 #endif
@@ -98,7 +102,10 @@ int machine_init(const uint8_t *rom, const uint8_t *save, unsigned options) {
 
 static void advance(unsigned buttons) {
     profile_before(buttons);
-    chip.direct.joypad = (uint8_t)~buttons;
+    if (chip.direct.joypad != (uint8_t)~buttons) {
+        chip.direct.joypad = (uint8_t)~buttons;
+        __gb_write(&chip, 0xff00, chip.hram_io[IO_JOYP]);
+    }
     g.ready = 0;
     if (setjmp(fault_handler))
         return;

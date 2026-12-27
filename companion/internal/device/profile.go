@@ -13,6 +13,7 @@ const (
 	firmwareSound = 1 << 2
 	firmwareGray  = 1 << 3
 	profileMask   = 0xffffff00
+	romTag        = "THGB-ROM:"
 )
 
 type FirmwareSettings struct {
@@ -42,6 +43,7 @@ type Profile struct {
 	RestoreDigests                    []string
 	Valid                             func([]byte) bool
 	encode                            func(map[string]int) uint32
+	validProfileBits                  func(uint32) bool
 }
 
 func ProfileByID(id uint32) *Profile {
@@ -51,6 +53,19 @@ func ProfileByID(id uint32) *Profile {
 		}
 	}
 	return nil
+}
+
+// Backups carry the packed word directly, bypassing the UI's slider checks.
+func (g *Profile) validOptions(options uint32) bool {
+	if options&^(profileMask|firmwareGray|firmwareSound) != frameSkip ||
+		options&firmwareSound != 0 && !g.Sound {
+		return false
+	}
+	bits := options & profileMask
+	if g.validProfileBits == nil {
+		return bits == 0
+	}
+	return g.validProfileBits(bits)
 }
 
 func (g *Profile) settings(s Settings) (uint32, []string, error) {
@@ -93,6 +108,9 @@ func (g *Profile) settings(s Settings) (uint32, []string, error) {
 		}
 		options |= bits
 	}
+	if !g.validOptions(options) {
+		return 0, nil, errors.New("invalid packed profile settings")
+	}
 	return options, details, nil
 }
 
@@ -115,6 +133,12 @@ func (g *Profile) readFirmware(bundle fs.FS) ([]byte, error) {
 	return data, nil
 }
 
+func (g *Profile) matchesTag(data []byte) bool {
+	return bytes.Count(data, []byte(romTag)) == 1 &&
+		bytes.Contains(data, []byte(romTag+g.Digest+"\x00")) &&
+		!bytes.Contains(data, []byte("THGB-BACKUP1\x00"))
+}
+
 // Check that the embedded bundle and the supported profiles agree.
 func CheckFirmwareBundle(bundle fs.FS) error {
 	if catalogErr != nil {
@@ -133,7 +157,7 @@ func CheckFirmwareBundle(bundle fs.FS) error {
 		if err != nil {
 			return err
 		}
-		if !bytes.Contains(data, []byte("THGB-ROM:"+game.Digest+"\x00")) {
+		if !game.matchesTag(data) {
 			return fmt.Errorf("%s.bin does not match the ROM profile", game.Firmware)
 		}
 		keys[game.Firmware+".bin"] = true

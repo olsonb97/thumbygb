@@ -23,7 +23,7 @@ type deviceClient interface {
 	BackupFirmware(device.Board, string, device.Progress) error
 	RestoreFirmware(device.Board, *device.FirmwareBackup, device.Progress) error
 	Upload(device.Board, []byte, device.SaveBackupPicker, device.Progress) error
-	Download(device.Board, string, os.FileInfo, device.Progress) error
+	Download(device.Board, string, *device.SaveSnapshot, device.Progress) error
 }
 
 type desktop struct {

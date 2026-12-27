@@ -24,9 +24,11 @@ Dialogue can use the full screen so the text stays readable. The profile returns
 
 The Windows, macOS and Linux app identifies your game, lets you adjust its settings, and installs it on your Thumby. You can also transfer saves and back up or restore firmware.
 
-![ThumbyGB Companion with overworld zoom, sound, grayscale, firmware backups and save transfers](docs/screens/companion.png)
+![The companion with a game selected, firmware and profile settings on the left, and the connected device and supported games on the right](docs/screens/companion.png)
 
-**Overworld zoom** changes how much of the map you see in games that support it. At **100% (integer)**, each Game Boy pixel maps to one Thumby pixel. Zoom out in 10% steps to **0% (original)** for the full scene. Menus and dialogue stay the same size.
+**Firmware settings** control sound and grayscale. Sound is off by default. **Dithered** uses patterns of black and white pixels. **Temporal** cycles through frames to show shades of gray. It’s experimental and may show flicker or banding.
+
+**Profile settings** depend on the game. Overworld zoom defaults to **100% (integer)**, where each Game Boy pixel maps to one Thumby pixel. Zoom out in 10% steps to **0% (original)** for the full scene. Menus and dialogue stay the same size.
 
 ![The same scene at 0%, 50% and 100% overworld zoom](docs/screens/zoom.png)
 
@@ -37,12 +39,12 @@ The companion checks that your game file matches a supported ROM revision.
 | Game | Language | ROM size | ROM CRC32 | Save size | Status |
 | --- | --- | --- | --- | --- | --- |
 | [Pokémon Yellow](profiles/yellow/) | English | 1 MiB | `7D527D62` | 32 KiB | 🟢 Supported |
-| Pokémon Red | — | — | — | — | 🟡 In development |
-| Pokémon Blue | — | — | — | — | 🟡 In development |
+| Pokémon Red | — | — | — | — | 🟡 Planned for 0.4 |
+| Pokémon Blue | — | — | — | — | 🟡 Planned for 0.4 |
 
 ## Install
 
-Flashing a stock Thumby replaces its firmware and files. Use **Back up firmware** under **Your Thumby** to [save a copy](#firmware-backups) first.
+**Flashing replaces the stock firmware and files.** To keep a copy, use [Back up firmware](#firmware-backups) under **Your Thumby** before flashing. Firmware backups are manual in 0.3.0. If you’re upgrading from 0.2.0, keep your [Recovery folder](https://github.com/olsonb97/thumbygb/blob/v0.2.0/README.md#install).
 
 Choose the ZIP for your platform from [GitHub Releases](https://github.com/olsonb97/thumbygb/releases/latest). Windows builds are unsigned. macOS builds are ad hoc signed and unnotarized.
 
@@ -52,12 +54,12 @@ Choose the ZIP for your platform from [GitHub Releases](https://github.com/olson
 | macOS 13.1+, Apple silicon or Intel | Allow the app to access removable drives |
 | Linux x64 | GTK 3, WebKitGTK 4.1, serial port access and USB drive automount |
 
-1. Extract the ZIP and open the versioned ThumbyGB app. On Linux, mark the extracted binary executable if your archive manager dropped its permissions.
+1. Extract the ZIP and open ThumbyGB. On Linux, mark the extracted binary executable if needed.
 2. Plug in your Thumby and turn it on. Close any serial monitor and disconnect other RP2040 boards.
 3. Click **Choose file** to select your ROM. The companion identifies its profile automatically. Expand a row under **Supported games** to see the expected SHA-256.
 4. Choose your **Firmware settings** and any **Profile settings**, then click **Flash to Thumby**. Leave USB connected until the app verifies the restarted device.
 
-Yellow’s overworld zoom defaults to 100%. Sound is off by default, and grayscale defaults to dithered. Temporal grayscale is experimental and can show flicker or bands depending on the OLED. Reflashing the same game to change these settings preserves your last in-game save.
+Reflash the same game to apply new settings or firmware updates. Your last in-game save carries over.
 
 ## Controls
 
@@ -77,19 +79,13 @@ If the device has stopped but still reports a committed save, **Download** can r
 
 ## Firmware backups
 
-**Back up firmware** copies all 2 MiB of flash into a 4 MiB `.uf2` file, including any game, files, and saved progress. The companion asks before restarting a Thumby that needs a reboot for backup. Older ThumbyGB builds use a temporary reader in RAM, then return to the installed firmware.
+**Back up firmware** copies all 2 MiB of flash into a 4 MiB `.uf2` file. Keep this file private. It includes the installed game, files and saves. If a restart is needed, the companion asks first. Older ThumbyGB builds use a temporary reader in RAM, then return to the installed firmware.
 
-For unknown firmware, start the Thumby in RP2040 bootloader mode. Once the `RPI-RP2` drive appears, the companion can back it up. The companion only restores recognized stock and ThumbyGB firmware.
+**Restore firmware** replaces everything on your Thumby. Download your current save first if you want to keep it. Accept the overwrite warning, select a backup `.uf2`, then review the detected firmware before confirming.
 
-Click **Restore firmware**, accept the overwrite warning, and select a backup `.uf2`. Confirm again once the companion identifies the firmware. Known builds can be checked offline. For newer stock firmware, the companion checks TinyCircuits' published MicroPython firmware over the internet without uploading the backup.
+The companion only restores recognized stock and ThumbyGB images. It can verify known builds offline. For unfamiliar stock builds it may fetch a reference image from TinyCircuits without uploading your backup. After a restore it verifies ThumbyGB and the active save. For stock firmware it checks that the device reconnects, so check your files on the Thumby.
 
-After a restore, the companion verifies ThumbyGB and the active save. For stock firmware, it checks that the device reconnects. Check your files on the Thumby.
-
-The companion can reboot stock firmware and ThumbyGB automatically. For an unresponsive device or unknown firmware, use the [Thumby recovery instructions](https://thumby.us/FAQ/) to start in bootloader mode first. Restore replaces the entire flash. Download your current save first if you want to keep it.
-
-## Limitations
-
-Some scenes lose detail at the edges.
+For unknown firmware or an unresponsive device, follow the [Thumby recovery instructions](https://thumby.us/FAQ/) to enter bootloader mode. Once the `RPI-RP2` drive appears, you can back up the device or restore a recognized image.
 
 ## Build the companion
 
@@ -107,7 +103,7 @@ go install "github.com/wailsapp/wails/v2/cmd/wails@$(go list -m -f '{{.Version}}
 python3 build.py
 ```
 
-Use `python` on Windows. The package is written to the repository’s `build/packages/` directory. Distribute the entire ZIP with the notices. The desktop app runs offline.
+Use `python` on Windows. The package is written to the repository’s `build/packages/` directory. Distribute the entire ZIP with the notices.
 
 ### Compatibility checks
 
@@ -128,7 +124,7 @@ Use a disposable save when testing on a physical Thumby.
 2. Save in-game, wait for completion, power-cycle, then download twice without selecting a ROM. Compare the files byte for byte.
 3. Change zoom and sound, reflash, then verify the save still loads and downloads identically.
 4. Upload a second valid save and choose a destination for the backup. Download the new save and compare the bytes. Restore the first save from your backup and confirm it loads.
-5. Confirm cancelling a flash or upload leaves the device untouched. Test the [manual restore](#firmware-backups) with the matching backup file and verify the original menu boots.
+5. Confirm cancelling a flash or upload leaves the device untouched. Use [Restore firmware](#firmware-backups) with the matching backup file and verify the original menu boots.
 
 ### Firmware and legacy Windows client
 

@@ -71,6 +71,14 @@ func TestBackupIntegrity(t *testing.T) {
 		}
 		data[offset] ^= 1
 	}
+	// Damage to both headers must not silently select legacy validation.
+	first[0], last[0] = 0, 0
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadFirmwareBackup(context.Background(), path, nil); err == nil || !strings.Contains(err.Error(), "checksum") {
+		t.Fatal("damaged checksum headers treated as a legacy backup", err)
+	}
 	clear(first)
 	clear(last)
 	if !bytes.Equal(data, original) {
@@ -129,7 +137,7 @@ func TestReplacedSaveWithIdenticalTimestamp(t *testing.T) {
 	if err := os.WriteFile(path, []byte("replaced"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chtimes(path, previous.ModTime(), previous.ModTime()); err != nil {
+	if err := os.Chtimes(path, previous.info.ModTime(), previous.info.ModTime()); err != nil {
 		t.Fatal(err)
 	}
 	if writeFile(path, sampleSave(), previous) == nil || string(mustRead(t, path)) != "replaced" {

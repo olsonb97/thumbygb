@@ -31,6 +31,7 @@ struct FieldView {
 
 struct Game {
     uint8_t save[SAVE_SIZE], frame[144][160], lcd[LCD_BYTES], shades[2][LCD_BYTES];
+    uint8_t bg_palette[144];
     struct FieldView field;
     unsigned frames, drawn, stamp, dirty;
     uint16_t fault, pc, sp, bank;
