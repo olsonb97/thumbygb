@@ -31,6 +31,15 @@ func readbackUF2(bundle fs.FS) ([]byte, error) {
 	return encodeUF2(uf2Region{0x20000000, data}), nil
 }
 
+// Resolve both paths so mount aliases and Windows short names compare equally.
+func resolvedFolder(path string) (string, error) {
+	dir, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
+	}
+	return filepath.EvalSymlinks(dir)
+}
+
 func (c *Client) checkBackupTarget(path string) error {
 	if path == "" {
 		return errors.New("choose a firmware backup file")
@@ -40,17 +49,17 @@ func (c *Client) checkBackupTarget(path string) error {
 		return err
 	}
 	if len(drives) != 0 {
-		dir, err := filepath.EvalSymlinks(filepath.Dir(path))
-		if err != nil {
-			return err
-		}
-		dir, err = filepath.Abs(dir)
+		dir, err := resolvedFolder(filepath.Dir(path))
 		if err != nil {
 			return err
 		}
 		for _, drive := range drives {
-			rel, err := filepath.Rel(drive.Root, dir)
-			if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			root, err := resolvedFolder(drive.Root)
+			if err != nil {
+				return err
+			}
+			rel, err := filepath.Rel(root, dir)
+			if err == nil && filepath.IsLocal(rel) {
 				return errors.New("save the backup to your computer. Copying a UF2 to RPI-RP2 flashes the device")
 			}
 		}

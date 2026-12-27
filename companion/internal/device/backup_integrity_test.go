@@ -122,6 +122,29 @@ func TestBackupFolderChange(t *testing.T) {
 	}
 }
 
+func TestBackupBootDriveAlias(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "saves")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(t.TempDir(), "boot")
+	if err := os.Symlink(root, alias); err != nil {
+		// Windows may require privileges to create a symlink.
+		t.Chdir(root)
+		alias = "."
+	}
+	c := Client{drives: func() ([]volume, error) { return []volume{{alias, "boot"}}, nil }}
+	for _, folder := range []string{root, dir} {
+		if err := c.checkBackupTarget(filepath.Join(folder, "backup.uf2")); err == nil {
+			t.Fatal("accepted backup on aliased boot drive", folder)
+		}
+	}
+	if err := c.checkBackupTarget(filepath.Join(t.TempDir(), "backup.uf2")); err != nil {
+		t.Fatal("refused unrelated backup folder", err)
+	}
+}
+
 func TestReplacedSaveWithIdenticalTimestamp(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "progress.sav")
 	if err := os.WriteFile(path, []byte("original"), 0600); err != nil {
